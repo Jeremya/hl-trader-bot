@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Signals – Trading Assistant{% endblock %}
+
+{% block content %}
+<h1>Signals</h1>
+
+{% if signals %}
+<table>
+  <thead>
+    <tr>
+      <th>ID</th>
+      <th>Symbol</th>
+      <th>Direction</th>
+      <th>Strategy</th>
+      <th>Regime</th>
+      <th>Confidence</th>
+      <th>Reasoning</th>
+      <th>Status</th>
+      <th>Size</th>
+      <th>Invalidation</th>
+      <th>Time</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for s in signals %}
+    <tr>
+      <td>{{ s.id }}</td>
+      <td>{{ s.symbol }}</td>
+      <td class="{{ s.direction }}">{{ s.direction | upper }}</td>
+      <td>{{ s.strategy_type or "—" }}</td>
+      <td>{{ s.regime or "—" }}</td>
+      <td>{{ "%.0f" | format(s.confidence) }}</td>
+      <td>{{ s.reasoning }}</td>
+      <td>{{ s.status }}</td>
+      <td>{% if s.suggested_size %}{{ "%.2f" | format(s.suggested_size) }}{% else %}—{% endif %}</td>
+      <td>{% if s.invalidation_price %}{{ "%.2f" | format(s.invalidation_price) }}{% else %}—{% endif %}</td>
+      <td>{{ s.created_at | chicago }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No signals yet. The signal engine runs every {{ trading_mode }} cycle.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Orders – Trading Assistant{% endblock %}
+
+{% block content %}
+<h1>Orders</h1>
+
+{% if orders %}
+<table>
+  <thead>
+    <tr>
+      <th>ID</th>
+      <th>Symbol</th>
+      <th>Side</th>
+      <th>Size</th>
+      <th>Price</th>
+      <th>Mode</th>
+      <th>Status</th>
+      <th>Exchange ID</th>
+      <th>Error</th>
+      <th>Time</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for o in orders %}
+    <tr>
+      <td>{{ o.id }}</td>
+      <td>{{ o.symbol }}</td>
+      <td class="{% if o.side == 'buy' %}long{% else %}short{% endif %}">{{ o.side | upper }}</td>
+      <td>{{ "%.4f" | format(o.size) }}</td>
+      <td>{% if o.price %}{{ "%.2f" | format(o.price) }}{% else %}—{% endif %}</td>
+      <td>{{ o.mode }}</td>
+      <td>{{ o.status }}</td>
+      <td>{{ o.exchange_order_id or "—" }}</td>
+      <td>{{ o.error_message or "—" }}</td>
+      <td>{{ o.created_at | chicago }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No orders yet.</p>
+{% endif %}
+{% endblock %}

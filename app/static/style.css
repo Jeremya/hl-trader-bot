@@ -1,0 +1,254 @@
+/* Trading Assistant – minimal dark UI */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Courier New', Courier, monospace;
+  background: #0d0d0d;
+  color: #d0d0d0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* ── Navigation ──────────────────────────────────────────────── */
+
+nav {
+  background: #141414;
+  border-bottom: 1px solid #2a2a2a;
+  padding: 10px 24px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.brand {
+  color: #ffffff;
+  font-weight: bold;
+  font-size: 15px;
+  letter-spacing: 0.15em;
+  margin-right: 8px;
+}
+
+nav a {
+  color: #888;
+  text-decoration: none;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+nav a:hover { color: #fff; }
+
+.nav-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Badges ──────────────────────────────────────────────────── */
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.badge.danger { background: #3d0000; color: #ff5555; border: 1px solid #7a0000; }
+.badge.warn   { background: #3d2b00; color: #ffaa33; border: 1px solid #7a5500; }
+.badge.live   { background: #003d00; color: #44ff44; border: 1px solid #007700; }
+.badge.dry    { background: #001a3d; color: #4499ff; border: 1px solid #003399; }
+
+/* ── Layout ──────────────────────────────────────────────────── */
+
+main {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 28px 24px;
+}
+
+h1 {
+  font-size: 17px;
+  color: #ffffff;
+  font-weight: normal;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 24px;
+}
+
+h2 {
+  font-size: 11px;
+  color: #666;
+  font-weight: normal;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border-bottom: 1px solid #1e1e1e;
+  padding-bottom: 6px;
+  margin-bottom: 14px;
+}
+
+.section { margin-bottom: 36px; }
+
+/* ── Status cards ────────────────────────────────────────────── */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.card {
+  background: #161616;
+  border: 1px solid #252525;
+  border-radius: 4px;
+  padding: 14px 16px;
+}
+
+.stat-label {
+  color: #555;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-bottom: 6px;
+}
+
+.stat-value {
+  font-size: 18px;
+  color: #ccc;
+}
+
+.stat-value.ok   { color: #44cc44; }
+.stat-value.err  { color: #ee4444; }
+.stat-value.warn { color: #ffaa33; }
+
+small.muted { color: #444; font-size: 11px; display: block; margin-top: 4px; }
+small.ok  { color: #44cc44; font-size: 11px; display: block; margin-top: 4px; }
+small.err { color: #ee4444; font-size: 11px; display: block; margin-top: 4px; }
+
+/* ── Tables ──────────────────────────────────────────────────── */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+th {
+  text-align: left;
+  color: #555;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  padding: 8px 12px;
+  border-bottom: 1px solid #222;
+}
+
+td {
+  padding: 7px 12px;
+  border-bottom: 1px solid #1a1a1a;
+  color: #aaa;
+  vertical-align: top;
+}
+
+tr:hover td { background: #181818; }
+
+.long  { color: #44cc44; }
+.short { color: #ee4444; }
+
+/* ── Buttons ─────────────────────────────────────────────────── */
+
+.controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+
+.btn {
+  padding: 7px 16px;
+  border: 1px solid #333;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: #1e1e1e;
+  color: #aaa;
+  text-decoration: none;
+  display: inline-block;
+}
+
+.btn:hover          { background: #252525; color: #fff; }
+.btn.danger         { border-color: #7a0000; color: #ff5555; }
+.btn.danger:hover   { background: #3d0000; }
+.btn.safe           { border-color: #007700; color: #44cc44; }
+.btn.safe:hover     { background: #003d00; }
+.btn-sm             { padding: 3px 9px; font-size: 11px; }
+
+/* ── Alerts ──────────────────────────────────────────────────── */
+
+.alert {
+  padding: 11px 16px;
+  border-radius: 3px;
+  margin-bottom: 20px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.alert.danger { background: #1a0000; border: 1px solid #7a0000; color: #ff5555; }
+.alert.info   { background: #001128; border: 1px solid #003399; color: #5599ff; }
+
+code {
+  background: #222;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: inherit;
+  color: #88bbff;
+}
+
+/* ── Event log ───────────────────────────────────────────────── */
+
+.log-entry {
+  font-size: 12px;
+  color: #666;
+  padding: 4px 0;
+  border-bottom: 1px solid #161616;
+}
+
+.log-entry .time { color: #444; margin-right: 10px; }
+.log-entry .type { color: #888; margin-right: 10px; }
+
+/* ── Misc ────────────────────────────────────────────────────── */
+
+.muted { color: #444; font-size: 12px; padding: 8px 0; }
+
+input, select {
+  background: #1a1a1a;
+  border: 1px solid #2e2e2e;
+  color: #d0d0d0;
+  padding: 7px 12px;
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 13px;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+label {
+  display: block;
+  color: #777;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  margin-bottom: 4px;
+}
+
+.form-group { margin-bottom: 16px; }

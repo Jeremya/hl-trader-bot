@@ -1,0 +1,266 @@
+{% extends "base.html" %}
+{% block title %}Dashboard – Trading Assistant{% endblock %}
+
+{% block content %}
+<h1>Dashboard</h1>
+
+<!-- Status cards -->
+<div class="grid">
+  <div class="card">
+    <div class="stat-label">Mode</div>
+    <div class="stat-value {% if trading_mode == 'live' %}warn{% else %}ok{% endif %}">
+      {{ trading_mode | upper }}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-label">Kill Switch</div>
+    <div class="stat-value {% if kill_switch_active %}err{% else %}ok{% endif %}">
+      {% if kill_switch_active %}ACTIVE{% else %}OFF{% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-label">CoinGlass</div>
+    <div class="stat-value
+      {% if coinglass_configured == false %}warn
+      {% elif coinglass_ok %}ok
+      {% else %}err{% endif %}">
+      {% if not coinglass_configured %}NOT SET
+      {% elif coinglass_ok %}CONNECTED
+      {% else %}ERROR{% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-label">Hyperliquid</div>
+    <div class="stat-value
+      {% if hyperliquid_configured == false %}warn
+      {% elif hyperliquid_ok %}ok
+      {% else %}err{% endif %}">
+      {% if not hyperliquid_configured %}NOT SET
+      {% elif hyperliquid_ok %}CONNECTED
+      {% else %}ERROR{% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-label">Telegram</div>
+    <div class="stat-value {% if telegram_configured %}ok{% else %}warn{% endif %}">
+      {% if telegram_configured %}CONFIGURED{% else %}NOT SET{% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-label">Unrealized PnL</div>
+    <div class="stat-value {% if pnl.unrealized > 0 %}ok{% elif pnl.unrealized < 0 %}err{% endif %}">
+      {% if pnl.unrealized >= 0 %}+{% endif %}{{ "%.2f" | format(pnl.unrealized) }}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-label">Today's Realized PnL</div>
+    <div class="stat-value {% if pnl.realized > 0 %}ok{% elif pnl.realized < 0 %}err{% endif %}">
+      {% if pnl.realized >= 0 %}+{% endif %}{{ "%.2f" | format(pnl.realized) }}
+      <small class="muted">{{ pnl.trade_count }} trade{{ "s" if pnl.trade_count != 1 else "" }}</small>
+    </div>
+  </div>
+</div>
+
+<!-- Controls -->
+<div class="section">
+  <h2>Controls</h2>
+  <div class="controls">
+    {% if kill_switch_active %}
+      <form method="post" action="/control/unkill">
+        <button type="submit" class="btn safe">Deactivate Kill Switch</button>
+      </form>
+    {% else %}
+      <form method="post" action="/control/kill">
+        <button type="submit" class="btn danger">Activate Kill Switch</button>
+      </form>
+    {% endif %}
+
+    {% if bot_paused %}
+      <form method="post" action="/control/resume">
+        <button type="submit" class="btn safe">Resume Bot</button>
+      </form>
+    {% else %}
+      <form method="post" action="/control/pause">
+        <button type="submit" class="btn">Pause Bot</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Market Data -->
+<div class="section">
+  <h2>Market Data</h2>
+  {% if market_features %}
+  <table>
+    <thead>
+      <tr>
+        <th>Symbol</th>
+        <th>Regime</th>
+        <th>Funding</th>
+        <th>OI 1h%</th>
+        <th>OI 4h%</th>
+        <th>Taker 1h</th>
+        <th>Taker 4h</th>
+        <th>Long Liq</th>
+        <th>Short Liq</th>
+        <th>Updated</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in market_features %}
+      <tr>
+        <td>{{ m.symbol }}</td>
+        <td>{{ m.regime or "—" }}</td>
+        <td>{% if m.funding_rate is not none %}{{ "%.4f" | format(m.funding_rate * 100) }}%{% else %}—{% endif %}</td>
+        <td>{% if m.oi_change_1h_pct is not none %}{{ "%+.2f" | format(m.oi_change_1h_pct) }}%{% else %}—{% endif %}</td>
+        <td>{% if m.oi_change_4h_pct is not none %}{{ "%+.2f" | format(m.oi_change_4h_pct) }}%{% else %}—{% endif %}</td>
+        <td>{% if m.taker_buy_ratio_1h is not none %}{{ "%.0f" | format(m.taker_buy_ratio_1h * 100) }}%{% else %}—{% endif %}</td>
+        <td>{% if m.taker_buy_ratio_4h is not none %}{{ "%.0f" | format(m.taker_buy_ratio_4h * 100) }}%{% else %}—{% endif %}</td>
+        <td>{% if m.long_liq_1h_usd %}${{ "%.0f" | format(m.long_liq_1h_usd / 1000) }}k{% else %}—{% endif %}</td>
+        <td>{% if m.short_liq_1h_usd %}${{ "%.0f" | format(m.short_liq_1h_usd / 1000) }}k{% else %}—{% endif %}</td>
+        <td>{{ m.captured_at | chicago }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No market data yet. Waiting for first CoinGlass poll…</p>
+  {% endif %}
+</div>
+
+<!-- Latest signals -->
+<div class="section">
+  <h2>Latest Signals</h2>
+  {% if signals %}
+  <table>
+    <thead>
+      <tr>
+        <th>Symbol</th>
+        <th>Direction</th>
+        <th>Confidence</th>
+        <th>Reasoning</th>
+        <th>Status</th>
+        <th>Time</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in signals %}
+      <tr>
+        <td>{{ s.symbol }}</td>
+        <td class="{{ s.direction }}">{{ s.direction | upper }}</td>
+        <td>{{ "%.0f" | format(s.confidence) }}</td>
+        <td>{{ s.reasoning }}</td>
+        <td>{{ s.status }}</td>
+        <td>{{ s.created_at | chicago }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No signals yet. Waiting for market data…</p>
+  {% endif %}
+</div>
+
+<!-- Positions -->
+<div class="section">
+  <h2>Positions</h2>
+  {% if positions %}
+  <table>
+    <thead>
+      <tr>
+        <th>Symbol</th>
+        <th>Size</th>
+        <th>Entry Price</th>
+        <th>Unrealized PnL</th>
+        <th>Mode</th>
+        <th>Captured</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in positions %}
+      <tr>
+        <td>{{ p.symbol }}</td>
+        <td class="{% if p.size > 0 %}long{% else %}short{% endif %}">{{ "%.4f" | format(p.size) }}</td>
+        <td>{{ "%.2f" | format(p.entry_price) }}</td>
+        <td class="{% if (p.unrealized_pnl or 0) >= 0 %}long{% else %}short{% endif %}">
+          {{ "%+.2f" | format(p.unrealized_pnl or 0) }}
+        </td>
+        <td>{{ p.mode }}</td>
+        <td>{{ p.captured_at | chicago }}</td>
+        <td>
+          <form method="post" action="/control/close-position" onsubmit="return confirm('Force close {{ p.symbol }}?')">
+            <input type="hidden" name="symbol" value="{{ p.symbol }}">
+            <button type="submit" class="btn danger btn-sm">Close</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No open positions.</p>
+  {% endif %}
+</div>
+
+<!-- Recent orders -->
+<div class="section">
+  <h2>Recent Orders</h2>
+  {% if orders %}
+  <table>
+    <thead>
+      <tr>
+        <th>Symbol</th>
+        <th>Side</th>
+        <th>Size</th>
+        <th>Entry</th>
+        <th>Close</th>
+        <th>PnL</th>
+        <th>Mode</th>
+        <th>Status</th>
+        <th>Time</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for o in orders %}
+      <tr>
+        <td>{{ o.symbol }}</td>
+        <td class="{% if o.side == 'buy' %}long{% else %}short{% endif %}">{{ o.side | upper }}</td>
+        <td>{{ "%.4f" | format(o.size) }}</td>
+        <td>{% if o.price %}{{ "%.2f" | format(o.price) }}{% else %}—{% endif %}</td>
+        <td>{% if o.close_price %}{{ "%.2f" | format(o.close_price) }}{% else %}—{% endif %}</td>
+        <td class="{% if o.pnl is not none and o.pnl > 0 %}long{% elif o.pnl is not none and o.pnl < 0 %}short{% endif %}">
+          {% if o.pnl is not none %}{{ "%+.2f" | format(o.pnl) }}{% else %}—{% endif %}
+        </td>
+        <td>{{ o.mode }}</td>
+        <td>{{ o.status }}</td>
+        <td>{{ o.created_at | chicago }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No orders yet.</p>
+  {% endif %}
+</div>
+
+<!-- Event log -->
+<div class="section">
+  <h2>Recent Activity</h2>
+  {% for e in events %}
+  <div class="log-entry">
+    <span class="time">{{ e.created_at | chicago }}</span>
+    <span class="type">{{ e.event_type }}</span>
+    {{ e.message }}
+  </div>
+  {% else %}
+  <p class="muted">No events yet.</p>
+  {% endfor %}
+</div>
+{% endblock %}

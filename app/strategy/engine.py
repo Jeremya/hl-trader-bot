@@ -1,0 +1,130 @@
+"""
+Strategy engine – orchestrates regime + strategy modules.
+Entry point: run_strategy(features) -> Optional[Signal]
+Also owns signal persistence helpers.
+"""
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional
+
+from app.db.database import get_db, log_event
+from app.db.models import MarketFeatures, Signal
+from app.strategy.regime import classify_regime
+from app.strategy.trend import score_trend
+from app.strategy.reversal import score_reversal
+
+logger = logging.getLogger(__name__)
+
+SIGNAL_COOLDOWN_HOURS = 4
+MIN_EMIT_CONFIDENCE   = 35.0
+
+_last_signal_time: Dict[tuple[str, str, str], datetime] = {}
+
+
+def _in_cooldown(key: tuple[str, str, str]) -> bool:
+    last = _last_signal_time.get(key)
+    if last is None:
+        return False
+    return datetime.now(timezone.utc) - last < timedelta(hours=SIGNAL_COOLDOWN_HOURS)
+
+
+def _mark_cooldown(key: tuple[str, str, str]) -> None:
+    _last_signal_time[key] = datetime.now(timezone.utc)
+
+
+def _has_open_position(symbol: str) -> bool:
+    """
+    Return True if an open position already exists for this symbol so we
+    don't send a duplicate alert. Checks live Hyperliquid positions and
+    dry-run simulated orders.
+    """
+    with get_db() as conn:
+        live = conn.execute(
+            "SELECT COUNT(*) FROM positions_snapshot WHERE symbol = ?", (symbol,)
+        ).fetchone()[0]
+        if live > 0:
+            return True
+        simulated = conn.execute(
+            "SELECT COUNT(*) FROM orders WHERE symbol = ? AND status = 'simulated'",
+            (symbol,),
+        ).fetchone()[0]
+        return simulated > 0
+
+
+def run_strategy(features: MarketFeatures) -> Optional[Signal]:
+    """
+    Full strategy pipeline for one symbol.
+    1. Cooldown check
+    2. Regime classification
+    3. Trend module, then reversal module
+    4. Final confidence gate
+    """
+    if _has_open_position(features.symbol):
+        logger.debug(f"{features.symbol}: skipping – open position already exists")
+        return None
+
+    regime_result = classify_regime(features)
+    logger.debug(f"{features.symbol}: regime={regime_result.regime.value}")
+
+    signal = score_trend(features, regime_result)
+    if signal is None:
+        signal = score_reversal(features, regime_result)
+
+    if signal is None:
+        return None
+
+    if signal.confidence < MIN_EMIT_CONFIDENCE:
+        logger.debug(f"{features.symbol}: final confidence {signal.confidence:.0f} below {MIN_EMIT_CONFIDENCE}")
+        return None
+
+    cooldown_key = (
+        signal.symbol.upper(),
+        signal.direction,
+        signal.strategy_type,
+    )
+    if _in_cooldown(cooldown_key):
+        logger.debug(f"{features.symbol}: in cooldown for {signal.direction}/{signal.strategy_type}")
+        return None
+
+    _mark_cooldown(cooldown_key)
+    logger.info(
+        f"Signal: {signal.symbol} {signal.direction} conf={signal.confidence:.0f} "
+        f"[{signal.strategy_type}/{signal.regime}]"
+    )
+    return signal
+
+
+def save_signal(signal: Signal) -> int:
+    """Persist a signal and return its row id."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO signals
+                (symbol, direction, confidence, reasoning,
+                 strategy_type, regime,
+                 invalidation_price, take_profit_idea, suggested_size, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                signal.symbol, signal.direction, signal.confidence, signal.reasoning,
+                signal.strategy_type, signal.regime,
+                signal.invalidation_price, signal.take_profit_idea,
+                signal.suggested_size, signal.status,
+            ),
+        )
+        signal_id = cursor.lastrowid
+
+    log_event(
+        "signal_created",
+        f"Signal: {signal.symbol} {signal.direction} conf={signal.confidence:.0f} [{signal.strategy_type}/{signal.regime}]",
+    )
+    return signal_id
+
+
+def get_recent_signals(limit: int = 20) -> List[dict]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM signals ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [dict(r) for r in rows]

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Trading Assistant{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<nav>
+  <span class="brand">RALPH</span>
+  <a href="/">Dashboard</a>
+  <a href="/signals">Signals</a>
+  <a href="/orders">Orders</a>
+  <a href="/settings">Settings</a>
+
+  <span class="nav-right">
+    {% if kill_switch_active %}
+      <span class="badge danger">KILL SWITCH ON</span>
+    {% endif %}
+    {% if bot_paused %}
+      <span class="badge warn">PAUSED</span>
+    {% endif %}
+    {% if trading_mode == 'live' %}
+      <span class="badge live">LIVE</span>
+    {% else %}
+      <span class="badge dry">DRY RUN</span>
+    {% endif %}
+  </span>
+</nav>
+
+<main>
+  {% block content %}{% endblock %}
+</main>
+
+</body>
+</html>

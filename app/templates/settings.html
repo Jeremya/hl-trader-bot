@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}Settings – Trading Assistant{% endblock %}
+
+{% block content %}
+<h1>Settings</h1>
+
+<div class="alert info">
+  Settings are loaded from <code>.env</code>. Edit that file and restart to change API keys or trading mode.
+  Risk limits below show the values currently loaded.
+</div>
+
+<!-- Connection status -->
+<div class="section">
+  <h2>API Connections</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="stat-label">CoinGlass API Key</div>
+      <div class="stat-value {% if coinglass_configured %}ok{% else %}err{% endif %}">
+        {% if coinglass_configured %}SET ✓{% else %}NOT SET{% endif %}
+      </div>
+      <small class="muted">COINGLASS_API_KEY in .env</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Hyperliquid</div>
+      <div class="stat-value {% if hyperliquid_configured %}ok{% else %}err{% endif %}">
+        {% if hyperliquid_configured %}SET ✓{% else %}NOT SET{% endif %}
+      </div>
+      <small class="muted">HYPERLIQUID_PRIVATE_KEY + HYPERLIQUID_ADDRESS in .env</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Telegram Bot</div>
+      <div class="stat-value {% if telegram_configured %}ok{% else %}warn{% endif %}">
+        {% if telegram_configured %}SET ✓{% else %}NOT SET{% endif %}
+      </div>
+      <small class="muted">TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in .env</small>
+      {% if telegram_configured %}
+      <br>
+      <form method="post" action="/control/test-telegram" style="margin-top:8px">
+        <button type="submit" class="btn">Send Test Message</button>
+      </form>
+      {% if telegram_test_result is defined %}
+        {% if telegram_test_result == 'ok' %}
+          <small class="ok">✓ Message sent</small>
+        {% else %}
+          <small class="err">✗ {{ telegram_test_result }}</small>
+        {% endif %}
+      {% endif %}
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- Trading config -->
+<div class="section">
+  <h2>Trading Configuration</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="stat-label">Mode</div>
+      <div class="stat-value {% if trading_mode == 'live' %}warn{% else %}ok{% endif %}">{{ trading_mode | upper }}</div>
+      <small class="muted">TRADING_MODE in .env (dry_run | live)</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Auto Execute</div>
+      <div class="stat-value {% if auto_execute %}warn{% else %}ok{% endif %}">{{ "YES" if auto_execute else "NO" }}</div>
+      <small class="muted">AUTO_EXECUTE in .env</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Allowed Symbols</div>
+      <div class="stat-value" style="font-size:14px">{{ allowed_symbols }}</div>
+      <small class="muted">ALLOWED_SYMBOLS in .env</small>
+    </div>
+  </div>
+</div>
+
+<!-- Risk limits -->
+<div class="section">
+  <h2>Risk Limits</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="stat-label">Max Position Size</div>
+      <div class="stat-value">${{ "%.0f" | format(max_position_size_usd) }}</div>
+      <small class="muted">MAX_POSITION_SIZE_USD</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Max Daily Loss</div>
+      <div class="stat-value">${{ "%.0f" | format(max_daily_loss_usd) }}</div>
+      <small class="muted">MAX_DAILY_LOSS_USD</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Max Leverage</div>
+      <div class="stat-value">{{ max_leverage }}×</div>
+      <small class="muted">MAX_LEVERAGE</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Max Concurrent Positions</div>
+      <div class="stat-value">{{ max_concurrent_positions }}</div>
+      <small class="muted">MAX_CONCURRENT_POSITIONS</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Per-Trade Risk</div>
+      <div class="stat-value">{{ per_trade_risk_pct }}%</div>
+      <small class="muted">PER_TRADE_RISK_PCT</small>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">Cooldown After Stop</div>
+      <div class="stat-value">{{ cooldown_minutes }} min</div>
+      <small class="muted">COOLDOWN_MINUTES_AFTER_STOP</small>
+    </div>
+  </div>
+</div>
+
+<div class="alert info">
+  To change any setting, edit <code>.env</code> and restart the app with <code>make run</code>.
+</div>
+{% endblock %}
