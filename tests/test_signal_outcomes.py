@@ -76,3 +76,18 @@ def test_foreign_key_enforcement():
                 "INSERT INTO signal_outcomes (signal_id, horizon, price_at_check, pct_move, direction_correct) "
                 "VALUES (99999, '1h', 100.0, 0.01, 1)"
             )
+
+
+def test_signal_outcome_model():
+    """SignalOutcome model instantiates correctly."""
+    from app.db.models import SignalOutcome
+    outcome = SignalOutcome(
+        signal_id=1,
+        horizon="1h",
+        price_at_check=105.0,
+        pct_move=0.05,
+        direction_correct=1,
+    )
+    assert outcome.signal_id == 1
+    assert outcome.horizon == "1h"
+    assert outcome.pct_move == 0.05

@@ -1,5 +1,6 @@
 """Internal Pydantic data models shared across modules."""
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel
@@ -120,3 +121,13 @@ class RiskCheckResult(BaseModel):
     def add_failure(self, reason: str) -> None:
         self.passed = False
         self.notes.append(reason)
+
+
+@dataclass
+class SignalOutcome:
+    signal_id: int
+    horizon: str
+    price_at_check: Optional[float] = None
+    pct_move: Optional[float] = None
+    direction_correct: Optional[int] = None
+    checked_at: Optional[str] = None
