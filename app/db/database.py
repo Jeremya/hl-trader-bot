@@ -222,6 +222,110 @@ def set_setting(key: str, value: str) -> None:
         )
 
 
+WIN_RATE_MIN_SAMPLE = 3
+
+
+def _conf_band(conf) -> str:
+    if conf is None:
+        return "unknown"
+    if conf >= 70:
+        return "70+"
+    if conf >= 50:
+        return "50-69"
+    return "0-49"
+
+
+def get_win_rate_stats() -> list:
+    """
+    Return win-rate analytics grouped by (strategy_type, regime, direction, conf_band).
+    Each row has signal_count and per-horizon win_pct/n fields.
+    win_pct is None when sample count < WIN_RATE_MIN_SAMPLE.
+    """
+    from collections import defaultdict
+
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.strategy_type, s.regime, s.direction, s.confidence,
+                   so.horizon, so.direction_correct
+            FROM signals s
+            JOIN signal_outcomes so ON so.signal_id = s.id
+            WHERE s.status IN ('executed', 'approved')
+              AND so.direction_correct IS NOT NULL
+            """
+        ).fetchall()
+
+    groups: dict = defaultdict(lambda: {"signals": set(), "1h": [], "4h": [], "24h": []})
+    for row in rows:
+        band = _conf_band(row["confidence"])
+        regime = row["regime"] or "unknown"
+        key = (row["strategy_type"] or "unknown", regime, row["direction"], band)
+        groups[key]["signals"].add(row["id"])
+        groups[key][row["horizon"]].append(row["direction_correct"])
+
+    result = []
+    for (strategy, regime, direction, band), data in sorted(groups.items()):
+        entry = {
+            "strategy_type": strategy,
+            "regime": regime,
+            "direction": direction,
+            "conf_band": band,
+            "signal_count": len(data["signals"]),
+        }
+        for h in ("1h", "4h", "24h"):
+            outcomes = data[h]
+            n = len(outcomes)
+            entry[f"{h}_n"] = n
+            if n >= WIN_RATE_MIN_SAMPLE:
+                entry[f"{h}_win_pct"] = round(100 * sum(outcomes) / n, 1)
+            else:
+                entry[f"{h}_win_pct"] = None
+        result.append(entry)
+
+    return result
+
+
+def get_signal_detail(signal_id: int, staleness_window_secs: int) -> dict | None:
+    """
+    Return full signal detail: metadata, nearest market context, and outcome rows.
+    Returns None if signal_id not found.
+    """
+    with get_db() as conn:
+        signal_row = conn.execute(
+            "SELECT * FROM signals WHERE id = ?", (signal_id,)
+        ).fetchone()
+        if not signal_row:
+            return None
+
+        signal = dict(signal_row)
+
+        # Nearest market_features within staleness_window_secs of signal.created_at
+        context_row = conn.execute(
+            """
+            SELECT * FROM market_features
+            WHERE symbol = ?
+              AND captured_at BETWEEN datetime(?, ?) AND datetime(?, ?)
+            ORDER BY ABS(JULIANDAY(captured_at) - JULIANDAY(?))
+            LIMIT 1
+            """,
+            (
+                signal["symbol"],
+                signal["created_at"], f"-{staleness_window_secs} seconds",
+                signal["created_at"], f"+{staleness_window_secs} seconds",
+                signal["created_at"],
+            ),
+        ).fetchone()
+        signal["market_context"] = dict(context_row) if context_row else None
+
+        # Outcome rows keyed by horizon
+        outcome_rows = conn.execute(
+            "SELECT * FROM signal_outcomes WHERE signal_id = ?", (signal_id,)
+        ).fetchall()
+        signal["outcomes"] = {row["horizon"]: dict(row) for row in outcome_rows}
+
+    return signal
+
+
 def get_pnl_summary(chicago_tz) -> dict:
     """Unrealized PnL from open positions + today's realized PnL."""
     from datetime import datetime

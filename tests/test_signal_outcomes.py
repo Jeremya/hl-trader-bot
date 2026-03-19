@@ -297,3 +297,140 @@ def test_check_signal_outcomes_only_past_horizon():
     with get_db() as conn:
         count = conn.execute("SELECT COUNT(*) FROM signal_outcomes").fetchone()[0]
     assert count == 0
+
+
+# ---------------------------------------------------------------------------
+# Task 5: get_win_rate_stats and get_signal_detail
+# ---------------------------------------------------------------------------
+
+def _seed_outcome(conn, symbol="BTC", direction="long", strategy="trend",
+                  regime="trending_bull", confidence=75.0, horizon="1h",
+                  direction_correct=1):
+    """Insert a signal + outcome row for analytics tests.
+
+    Use SQLite's datetime format "YYYY-MM-DD HH:MM:SS" so the stored
+    created_at is consistent with DEFAULT CURRENT_TIMESTAMP production rows.
+    This matters for get_signal_detail's market context join which uses
+    datetime(signal["created_at"], ...) as an argument.
+    """
+    from datetime import datetime, timedelta, timezone
+    created = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "INSERT INTO signals (symbol, direction, confidence, reasoning, strategy_type, "
+        "regime, status, price_at_signal, created_at) VALUES (?, ?, ?, 'test', ?, ?, "
+        "'executed', 100.0, ?)",
+        (symbol, direction, confidence, strategy, regime, created)
+    )
+    sig_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "INSERT INTO signal_outcomes (signal_id, horizon, price_at_check, pct_move, direction_correct) "
+        "VALUES (?, ?, 105.0, 0.05, ?)",
+        (sig_id, horizon, direction_correct)
+    )
+    return sig_id
+
+
+def test_get_win_rate_stats_basic():
+    """Returns a row with correct win rate for a group with 3+ outcomes."""
+    from app.db.database import get_db, get_win_rate_stats
+
+    with get_db() as conn:
+        for _ in range(3):
+            _seed_outcome(conn, direction_correct=1)
+
+    stats = get_win_rate_stats()
+    assert len(stats) == 1
+    row = stats[0]
+    assert row["strategy_type"] == "trend"
+    assert row["direction"] == "long"
+    assert row["1h_win_pct"] == 100.0
+    assert row["1h_n"] == 3
+
+
+def test_get_win_rate_stats_below_min_sample():
+    """Rows with fewer than 3 outcomes report win_pct=None."""
+    from app.db.database import get_db, get_win_rate_stats
+
+    with get_db() as conn:
+        _seed_outcome(conn, direction_correct=1)
+        _seed_outcome(conn, direction_correct=0)
+
+    stats = get_win_rate_stats()
+    assert stats[0]["1h_win_pct"] is None
+    assert stats[0]["1h_n"] == 2
+
+
+def test_get_win_rate_stats_mixed_win_rate():
+    """2 wins out of 4 = 50%."""
+    from app.db.database import get_db, get_win_rate_stats
+
+    with get_db() as conn:
+        for correct in [1, 1, 0, 0]:
+            _seed_outcome(conn, direction_correct=correct)
+
+    stats = get_win_rate_stats()
+    assert stats[0]["1h_win_pct"] == 50.0
+
+
+def test_get_signal_detail_returns_signal():
+    """get_signal_detail returns signal metadata for a valid ID."""
+    from app.db.database import get_db, get_signal_detail
+
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO signals (symbol, direction, confidence, reasoning, status) "
+            "VALUES ('ETH', 'short', 70.0, 'reason', 'executed')"
+        )
+        sig_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    detail = get_signal_detail(sig_id, staleness_window_secs=120)
+    assert detail is not None
+    assert detail["symbol"] == "ETH"
+    assert detail["direction"] == "short"
+
+
+def test_get_signal_detail_returns_none_for_missing_id():
+    """get_signal_detail returns None for an unknown signal ID."""
+    from app.db.database import get_signal_detail
+
+    result = get_signal_detail(99999, staleness_window_secs=120)
+    assert result is None
+
+
+def test_get_signal_detail_includes_outcomes():
+    """get_signal_detail includes outcome rows keyed by horizon."""
+    from app.db.database import get_db, get_signal_detail
+
+    with get_db() as conn:
+        sig_id = _seed_outcome(conn, horizon="1h", direction_correct=1)
+
+    detail = get_signal_detail(sig_id, staleness_window_secs=120)
+    assert "1h" in detail["outcomes"]
+    assert detail["outcomes"]["1h"]["direction_correct"] == 1
+
+
+def test_get_signal_detail_market_context_populated():
+    """get_signal_detail populates market_context when a matching market_features row exists."""
+    from datetime import datetime, timedelta, timezone
+    from app.db.database import get_db, get_signal_detail
+
+    created = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO signals (symbol, direction, confidence, reasoning, status, created_at) "
+            "VALUES ('BTC', 'long', 60.0, 'test', 'executed', ?)",
+            (created,)
+        )
+        sig_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        # Insert a market_features row with the same symbol and timestamp
+        conn.execute(
+            "INSERT INTO market_features (symbol, funding_rate, oi_usd, oi_change_1h_pct, "
+            "oi_change_4h_pct, taker_buy_ratio_1h, taker_buy_ratio_4h, "
+            "long_liq_1h_usd, short_liq_1h_usd, regime, captured_at) "
+            "VALUES ('BTC', 0.0001, 1000000, 2.5, 5.0, 0.6, 0.55, 50000, 30000, 'trending_bull', ?)",
+            (created,)
+        )
+
+    detail = get_signal_detail(sig_id, staleness_window_secs=120)
+    assert detail["market_context"] is not None
+    assert detail["market_context"]["regime"] == "trending_bull"
