@@ -57,6 +57,56 @@ def _update_dry_run_pnl(symbol: str, current_price: float) -> None:
             )
 
 
+def _check_signal_outcomes(symbol: str, current_price: float) -> None:
+    """
+    For each horizon (1h, 4h, 24h), find acted-on signals for this symbol
+    that have passed the horizon boundary and have no outcome row yet.
+    Records direction_correct and pct_move.
+    """
+    from datetime import datetime, timedelta, timezone
+    HORIZON_DELTAS = {
+        "1h":  timedelta(hours=1),
+        "4h":  timedelta(hours=4),
+        "24h": timedelta(hours=24),
+    }
+    now = datetime.now(timezone.utc)
+
+    with get_db() as conn:
+        for horizon, delta in HORIZON_DELTAS.items():
+            # Use the same format as SQLite's DEFAULT CURRENT_TIMESTAMP ("YYYY-MM-DD HH:MM:SS")
+            # so string comparison in the query is consistent with production rows.
+            cutoff = (now - delta).strftime("%Y-%m-%d %H:%M:%S")
+            rows = conn.execute(
+                """
+                SELECT id, direction, price_at_signal
+                FROM signals
+                WHERE symbol = ?
+                  AND status IN ('executed', 'approved')
+                  AND price_at_signal IS NOT NULL
+                  AND created_at <= ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM signal_outcomes
+                      WHERE signal_id = signals.id AND horizon = ?
+                  )
+                """,
+                (symbol, cutoff, horizon),
+            ).fetchall()
+
+            for row in rows:
+                pct_move = (current_price - row["price_at_signal"]) / row["price_at_signal"]
+                correct = (
+                    1 if (row["direction"] == "long" and pct_move > 0)
+                    or (row["direction"] == "short" and pct_move < 0)
+                    else 0
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO signal_outcomes "
+                    "(signal_id, horizon, price_at_check, pct_move, direction_correct) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (row["id"], horizon, current_price, pct_move, correct),
+                )
+
+
 def _prune_old_features() -> None:
     """Delete market_features rows older than 7 days."""
     try:
@@ -100,6 +150,7 @@ async def market_data_loop() -> None:
                         )
                         if market_data.price:
                             _update_dry_run_pnl(symbol, market_data.price)
+                            _check_signal_outcomes(symbol, market_data.price)
                         signal = run_strategy(features)
                         if signal:
                             signal_id = save_signal(signal, price=market_data.price)

@@ -155,3 +155,145 @@ def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
             "SELECT price_at_signal FROM signals WHERE id = ?", (sig_id,)
         ).fetchone()
     assert row["price_at_signal"] is None
+
+
+def _insert_signal(conn, symbol="BTC", direction="long", status="executed",
+                   price_at_signal=100.0, hours_ago=2.0):
+    """Helper: insert a signal with a backdated created_at.
+
+    Use SQLite's datetime format "YYYY-MM-DD HH:MM:SS" (no T, no timezone) to
+    match the format that DEFAULT CURRENT_TIMESTAMP produces in production.
+    The outcome-check query uses string comparison, so format must be consistent.
+    """
+    from datetime import datetime, timedelta, timezone
+    created = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "INSERT INTO signals (symbol, direction, confidence, reasoning, strategy_type, "
+        "regime, status, price_at_signal, created_at) VALUES (?, ?, 60.0, 'test', "
+        "'trend', 'trending_bull', ?, ?, ?)",
+        (symbol, direction, status, price_at_signal, created)
+    )
+    return conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+
+def test_check_signal_outcomes_records_1h_after_elapsed():
+    """1h outcome is recorded after 2 hours have passed."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        sig_id = _insert_signal(conn, hours_ago=2.0, price_at_signal=100.0)
+
+    _check_signal_outcomes("BTC", current_price=105.0)
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM signal_outcomes WHERE signal_id = ? AND horizon = '1h'",
+            (sig_id,)
+        ).fetchone()
+
+    assert row is not None
+    assert abs(row["pct_move"] - 0.05) < 0.0001
+    assert row["direction_correct"] == 1  # long, price went up
+
+
+def test_check_signal_outcomes_correct_for_short():
+    """Short signal with price decrease is direction_correct=1."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        sig_id = _insert_signal(conn, direction="short", hours_ago=2.0, price_at_signal=100.0)
+
+    _check_signal_outcomes("BTC", current_price=95.0)
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT direction_correct FROM signal_outcomes WHERE signal_id = ? AND horizon = '1h'",
+            (sig_id,)
+        ).fetchone()
+
+    assert row["direction_correct"] == 1  # short, price went down ✓
+
+
+def test_check_signal_outcomes_wrong_direction():
+    """Long signal with price decrease is direction_correct=0."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        sig_id = _insert_signal(conn, direction="long", hours_ago=2.0, price_at_signal=100.0)
+
+    _check_signal_outcomes("BTC", current_price=95.0)
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT direction_correct FROM signal_outcomes WHERE signal_id = ? AND horizon = '1h'",
+            (sig_id,)
+        ).fetchone()
+
+    assert row["direction_correct"] == 0
+
+
+def test_check_signal_outcomes_no_duplicate_on_repeat_call():
+    """Calling _check_signal_outcomes twice does not create duplicate rows."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        _insert_signal(conn, hours_ago=2.0)
+
+    _check_signal_outcomes("BTC", current_price=105.0)
+    _check_signal_outcomes("BTC", current_price=106.0)  # second call
+
+    with get_db() as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM signal_outcomes WHERE horizon = '1h'"
+        ).fetchone()[0]
+    assert count == 1
+
+
+def test_check_signal_outcomes_skips_null_price_at_signal():
+    """Signals with NULL price_at_signal are never checked."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        _insert_signal(conn, hours_ago=2.0, price_at_signal=None)
+
+    _check_signal_outcomes("BTC", current_price=105.0)
+
+    with get_db() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM signal_outcomes").fetchone()[0]
+    assert count == 0
+
+
+def test_check_signal_outcomes_skips_non_acted_on_signals():
+    """Rejected/blocked/new signals are not checked."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        for status in ("new", "rejected", "blocked", "failed"):
+            _insert_signal(conn, hours_ago=2.0, status=status)
+
+    _check_signal_outcomes("BTC", current_price=105.0)
+
+    with get_db() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM signal_outcomes").fetchone()[0]
+    assert count == 0
+
+
+def test_check_signal_outcomes_only_past_horizon():
+    """A signal created 30 minutes ago does not get a 1h outcome yet."""
+    from app.services.orchestrator import _check_signal_outcomes
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        _insert_signal(conn, hours_ago=0.5, price_at_signal=100.0)
+
+    _check_signal_outcomes("BTC", current_price=105.0)
+
+    with get_db() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM signal_outcomes").fetchone()[0]
+    assert count == 0
