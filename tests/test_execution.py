@@ -4,6 +4,7 @@ import pytest
 
 from app.db.models import Signal, TradePreview
 from app.execution.engine import build_preview, execute_dry_run, save_preview
+from app.strategy.engine import save_signal
 
 
 # ---------------------------------------------------------------------------
@@ -11,14 +12,16 @@ from app.execution.engine import build_preview, execute_dry_run, save_preview
 # ---------------------------------------------------------------------------
 
 def signal(symbol="BTC", direction="long", confidence=70.0, suggested_size=None) -> Signal:
-    return Signal(
-        id=1,
+    sig = Signal(
         symbol=symbol,
         direction=direction,
         confidence=confidence,
         reasoning="test",
         suggested_size=suggested_size,
     )
+    sig_id = save_signal(sig)
+    sig.id = sig_id
+    return sig
 
 
 # ---------------------------------------------------------------------------

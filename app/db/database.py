@@ -16,6 +16,7 @@ def get_db() -> Generator[sqlite3.Connection, None, None]:
     """Context manager providing a committed-or-rolled-back DB connection."""
     conn = sqlite3.connect(settings.database_path)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
         conn.commit()
@@ -120,6 +121,8 @@ def init_db() -> None:
         """)
         _migrate_signals_table(conn)
         _migrate_orders_table(conn)
+        _migrate_market_features_table(conn)
+        _migrate_signal_outcomes_table(conn)
     logger.info("Database initialized")
 
 
@@ -152,6 +155,44 @@ def _migrate_orders_table(conn) -> None:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {col} {typedef}")
 
 
+def _migrate_market_features_table(conn) -> None:
+    """Add composite index on (symbol, captured_at) for market_features if not exists."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_market_features_symbol_time "
+        "ON market_features (symbol, captured_at)"
+    )
+
+
+def _migrate_signal_outcomes_table(conn) -> None:
+    """Create signal_outcomes table and add price_at_signal to signals if not exists."""
+    # Add price_at_signal to signals
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(signals)").fetchall()}
+    if "price_at_signal" not in existing_cols:
+        conn.execute("ALTER TABLE signals ADD COLUMN price_at_signal REAL")
+
+    # Create signal_outcomes table
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS signal_outcomes (
+            id                INTEGER PRIMARY KEY,
+            signal_id         INTEGER NOT NULL REFERENCES signals(id) ON DELETE CASCADE,
+            horizon           TEXT NOT NULL CHECK (horizon IN ('1h', '4h', '24h')),
+            price_at_check    REAL,
+            pct_move          REAL,
+            direction_correct INTEGER CHECK (direction_correct IN (0, 1)),
+            checked_at        TIMESTAMP DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            UNIQUE(signal_id, horizon)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_signal_outcomes_signal_id "
+        "ON signal_outcomes(signal_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_signals_symbol_created "
+        "ON signals(symbol, created_at)"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -179,3 +220,20 @@ def set_setting(key: str, value: str) -> None:
             "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
             (key, value),
         )
+
+
+def get_pnl_summary(chicago_tz) -> dict:
+    """Unrealized PnL from open positions + today's realized PnL."""
+    from datetime import datetime
+    today = datetime.now(chicago_tz).date().isoformat()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(unrealized_pnl), 0) as total FROM positions_snapshot"
+        ).fetchone()
+        unrealized = row["total"] if row else 0.0
+        row = conn.execute(
+            "SELECT realized_pnl, trade_count FROM daily_risk_state WHERE date = ?", (today,)
+        ).fetchone()
+        realized = row["realized_pnl"] if row else 0.0
+        trade_count = row["trade_count"] if row else 0
+    return {"unrealized": unrealized, "realized": realized, "trade_count": trade_count}
