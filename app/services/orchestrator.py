@@ -4,8 +4,22 @@ market_data_loop: CoinGlass poll → build_features → run_strategy → alert
 positions_loop:   Hyperliquid position snapshot refresh
 """
 
+# market_data_loop():
+#
+#   ┌─ every 60s ─────────────────────────────────────────────────────────────┐
+#   │  if kill_switch or paused or not configured: skip                      │
+#   │  if >24h since last prune: _prune_old_features()                       │
+#   │  for symbol in allowed_symbols:                                         │
+#   │    get_market_snapshot() → build_features() → classify_regime()         │
+#   │    → _save_features() → run_strategy()                                  │
+#   │    → if signal: save_signal() + send_signal_alert()                     │
+#   │    → _health_cache['coinglass_ok'] = True                               │
+#   │  on exception: _alert_if_new(exc) [rate-limited, 5min window]           │
+#   └─────────────────────────────────────────────────────────────────────────┘
+
 import asyncio
 import logging
+import time
 
 from app.config import settings
 from app.db.database import get_db
@@ -13,6 +27,46 @@ from app.risk.engine import is_bot_paused, is_kill_switch_active
 
 logger = logging.getLogger(__name__)
 _running = False
+_health_cache: dict = {"coinglass_ok": None, "hyperliquid_ok": None}
+_last_prune_at: float = 0.0
+_last_alert: dict = {}
+
+
+async def _alert_if_new(exc: Exception) -> None:
+    """Send Telegram alert for loop exceptions, rate-limited to once per 5 minutes per error type."""
+    from app.bot.handlers import send_message
+    key = f"{type(exc).__name__}:{str(exc)[:80]}"
+    now = time.time()
+    if now - _last_alert.get(key, 0) > 300:
+        _last_alert[key] = now
+        await send_message(f"⚠️ Background loop error: {type(exc).__name__}: {str(exc)[:200]}")
+
+
+def _update_dry_run_pnl(symbol: str, current_price: float) -> None:
+    """Recalculate unrealized PnL for any open dry-run position using the latest price."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, size, entry_price FROM positions_snapshot WHERE symbol = ? AND mode = 'dry_run'",
+            (symbol,),
+        ).fetchone()
+        if row and row["entry_price"]:
+            pnl = (current_price - row["entry_price"]) * row["size"]
+            conn.execute(
+                "UPDATE positions_snapshot SET unrealized_pnl = ? WHERE id = ?",
+                (pnl, row["id"]),
+            )
+
+
+def _prune_old_features() -> None:
+    """Delete market_features rows older than 7 days."""
+    try:
+        with get_db() as conn:
+            conn.execute(
+                "DELETE FROM market_features WHERE captured_at < datetime('now', '-7 days')"
+            )
+        logger.info("Pruned old market_features rows")
+    except Exception as exc:
+        logger.error(f"Failed to prune market_features: {exc}")
 
 
 async def market_data_loop() -> None:
@@ -26,6 +80,12 @@ async def market_data_loop() -> None:
     while _running:
         try:
             if not is_kill_switch_active() and not is_bot_paused() and settings.coinglass_configured:
+                global _last_prune_at
+                now_ts = time.time()
+                if now_ts - _last_prune_at > 86400:
+                    _prune_old_features()
+                    _last_prune_at = now_ts
+
                 for symbol in settings.allowed_symbols_list:
                     try:
                         market_data = await get_market_snapshot(symbol)
@@ -38,15 +98,21 @@ async def market_data_loop() -> None:
                             f"oi_1h={features.oi_change_1h_pct} "
                             f"taker_1h={features.taker_buy_ratio_1h}"
                         )
+                        if market_data.price:
+                            _update_dry_run_pnl(symbol, market_data.price)
                         signal = run_strategy(features)
                         if signal:
-                            signal_id = save_signal(signal)
+                            signal_id = save_signal(signal, price=market_data.price)
                             signal.id = signal_id
                             await send_signal_alert(signal)
+                        _health_cache["coinglass_ok"] = True
                     except Exception as exc:
                         logger.error(f"Strategy error for {symbol}: {exc}")
+                        await _alert_if_new(exc)
         except Exception as exc:
             logger.error(f"Market data loop error: {exc}")
+            await _alert_if_new(exc)
+            _health_cache["coinglass_ok"] = False
         await asyncio.sleep(settings.coinglass_poll_interval)
 
 
@@ -84,8 +150,11 @@ async def positions_loop() -> None:
                             "INSERT INTO positions_snapshot (symbol, size, entry_price, unrealized_pnl, mode) VALUES (?, ?, ?, ?, 'live')",
                             (p["symbol"], p["size"], p["entry_price"], p.get("unrealized_pnl")),
                         )
+                _health_cache["hyperliquid_ok"] = True
         except Exception as exc:
             logger.error(f"Positions loop error: {exc}")
+            await _alert_if_new(exc)
+            _health_cache["hyperliquid_ok"] = False
         await asyncio.sleep(settings.hyperliquid_poll_interval)
 
 

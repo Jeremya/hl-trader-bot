@@ -95,22 +95,24 @@ def run_strategy(features: MarketFeatures) -> Optional[Signal]:
     return signal
 
 
-def save_signal(signal: Signal) -> int:
-    """Persist a signal and return its row id."""
+def save_signal(signal: Signal, price: float | None = None) -> int:
+    """Persist a signal and return its DB id."""
     with get_db() as conn:
         cursor = conn.execute(
             """
             INSERT INTO signals
                 (symbol, direction, confidence, reasoning,
                  strategy_type, regime,
-                 invalidation_price, take_profit_idea, suggested_size, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 invalidation_price, take_profit_idea, suggested_size, status,
+                 price_at_signal)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 signal.symbol, signal.direction, signal.confidence, signal.reasoning,
                 signal.strategy_type, signal.regime,
                 signal.invalidation_price, signal.take_profit_idea,
                 signal.suggested_size, signal.status,
+                price,
             ),
         )
         signal_id = cursor.lastrowid

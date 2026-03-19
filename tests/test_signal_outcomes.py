@@ -91,3 +91,67 @@ def test_signal_outcome_model():
     assert outcome.signal_id == 1
     assert outcome.horizon == "1h"
     assert outcome.pct_move == 0.05
+
+
+def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
+    """save_signal(signal, price=105.0) stores price_at_signal in the DB."""
+    from app.db.database import init_db, get_db
+    from app.config import settings
+    from app.strategy.engine import run_strategy, save_signal
+    from app.db.models import MarketFeatures
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
+    init_db()
+
+    features = MarketFeatures(
+        symbol="BTC",
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=4.0,
+        taker_buy_ratio_1h=0.65,
+        funding_rate=0.0002,
+    )
+    from app.strategy import engine as eng
+    eng._last_signal_time.clear()
+    signal = run_strategy(features)
+    assert signal is not None
+
+    sig_id = save_signal(signal, price=105.0)
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT price_at_signal FROM signals WHERE id = ?", (sig_id,)
+        ).fetchone()
+    assert row["price_at_signal"] == 105.0
+
+
+def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
+    """save_signal(signal) without price stores NULL price_at_signal."""
+    from app.db.database import init_db, get_db
+    from app.config import settings
+    from app.strategy.engine import run_strategy, save_signal
+    from app.db.models import MarketFeatures
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
+    init_db()
+
+    features = MarketFeatures(
+        symbol="BTC",
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=4.0,
+        taker_buy_ratio_1h=0.65,
+        funding_rate=0.0002,
+    )
+    from app.strategy import engine as eng
+    eng._last_signal_time.clear()
+    signal = run_strategy(features)
+    assert signal is not None
+
+    sig_id = save_signal(signal)  # no price
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT price_at_signal FROM signals WHERE id = ?", (sig_id,)
+        ).fetchone()
+    assert row["price_at_signal"] is None
