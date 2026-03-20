@@ -1,3 +1,64 @@
 {% extends "base.html" %}
-{% block title %}Signal Analytics{% endblock %}
-{% block content %}<h1>Signal Analytics</h1><p class="muted">Coming soon.</p>{% endblock %}
+{% block title %}Signal Analytics – Trading Assistant{% endblock %}
+
+{% block content %}
+<h1>Signal Analytics</h1>
+<p class="muted">Win rates for acted-on signals (executed or approved). Horizons are approximate (±60s).</p>
+
+{% if stats %}
+<table id="analytics-table">
+  <thead>
+    <tr>
+      <th onclick="sortTable(0)" style="cursor:pointer">Strategy ↕</th>
+      <th onclick="sortTable(1)" style="cursor:pointer">Regime ↕</th>
+      <th onclick="sortTable(2)" style="cursor:pointer">Dir ↕</th>
+      <th onclick="sortTable(3)" style="cursor:pointer">Conf ↕</th>
+      <th onclick="sortTable(4)" style="cursor:pointer">Signals ↕</th>
+      <th onclick="sortTable(5)" style="cursor:pointer">1h Win% ↕</th>
+      <th onclick="sortTable(6)" style="cursor:pointer">4h Win% ↕</th>
+      <th onclick="sortTable(7)" style="cursor:pointer">24h Win% ↕</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in stats %}
+    <tr>
+      <td>{{ row.strategy_type }}</td>
+      <td>{{ row.regime }}</td>
+      <td class="{{ row.direction }}">{{ row.direction | upper }}</td>
+      <td>{{ row.conf_band }}</td>
+      <td>{{ row.signal_count }}</td>
+      <td>{% if row['1h_win_pct'] is not none %}{{ row['1h_win_pct'] }}% <small class="muted">({{ row['1h_n'] }})</small>{% else %}<span class="muted">— ({{ row['1h_n'] }})</span>{% endif %}</td>
+      <td>{% if row['4h_win_pct'] is not none %}{{ row['4h_win_pct'] }}% <small class="muted">({{ row['4h_n'] }})</small>{% else %}<span class="muted">— ({{ row['4h_n'] }})</span>{% endif %}</td>
+      <td>{% if row['24h_win_pct'] is not none %}{{ row['24h_win_pct'] }}% <small class="muted">({{ row['24h_n'] }})</small>{% else %}<span class="muted">— ({{ row['24h_n'] }})</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No acted-on signals with outcomes yet. Outcomes are recorded automatically as horizons elapse.</p>
+{% endif %}
+
+<script>
+(function() {
+  function sortTable(col) {
+    var table = document.getElementById('analytics-table');
+    var tbody = table.querySelector('tbody');
+    var rows = Array.from(tbody.querySelectorAll('tr'));
+    var asc = table.dataset.sortCol == col && table.dataset.sortDir == 'asc';
+    rows.sort(function(a, b) {
+      var av = a.cells[col].textContent.trim();
+      var bv = b.cells[col].textContent.trim();
+      if (av.startsWith('—') || av === '') return 1;
+      if (bv.startsWith('—') || bv === '') return -1;
+      var an = parseFloat(av), bn = parseFloat(bv);
+      if (!isNaN(an) && !isNaN(bn)) return asc ? an - bn : bn - an;
+      return asc ? av.localeCompare(bv) : bv.localeCompare(av);
+    });
+    rows.forEach(function(r) { tbody.appendChild(r); });
+    table.dataset.sortCol = col;
+    table.dataset.sortDir = asc ? 'desc' : 'asc';
+  }
+  window.sortTable = sortTable;
+})();
+</script>
+{% endblock %}
