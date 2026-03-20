@@ -434,3 +434,45 @@ def test_get_signal_detail_market_context_populated():
     detail = get_signal_detail(sig_id, staleness_window_secs=120)
     assert detail["market_context"] is not None
     assert detail["market_context"]["regime"] == "trending_bull"
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Routes — /signals/analytics and /signals/<id>
+# ---------------------------------------------------------------------------
+
+def test_analytics_route_returns_200():
+    """GET /signals/analytics returns 200 (empty stats is fine)."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    response = client.get("/signals/analytics")
+    assert response.status_code == 200
+
+
+def test_signal_detail_route_returns_200():
+    """GET /signals/<id> returns 200 for a valid signal."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.db.database import get_db
+
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO signals (symbol, direction, confidence, reasoning, status) "
+            "VALUES ('BTC', 'long', 60.0, 'test', 'executed')"
+        )
+        sig_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    client = TestClient(app)
+    response = client.get(f"/signals/{sig_id}")
+    assert response.status_code == 200
+
+
+def test_signal_detail_route_returns_404():
+    """GET /signals/<id> returns 404 for a nonexistent signal."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    response = client.get("/signals/99999")
+    assert response.status_code == 404

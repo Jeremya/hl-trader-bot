@@ -18,6 +18,7 @@ from app.risk.engine import (
     pause_bot,
     resume_bot,
 )
+from app.services.orchestrator import _health_cache
 from app.strategy.engine import get_recent_signals
 
 logger = logging.getLogger(__name__)
@@ -122,11 +123,8 @@ def _system_ctx() -> dict:
 
 @router.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
-    from app.integrations.coinglass.client import health_check as cg_health
-    from app.integrations.hyperliquid.client import health_check as hl_health
-
-    cg_ok = await cg_health() if settings.coinglass_configured else None
-    hl_ok = await hl_health() if settings.hyperliquid_configured else None
+    cg_ok = _health_cache.get("coinglass_ok") if settings.coinglass_configured else None
+    hl_ok = _health_cache.get("hyperliquid_ok") if settings.hyperliquid_configured else None
 
     ctx = _system_ctx()
     ctx.update(
@@ -153,6 +151,29 @@ async def signals_page(request: Request):
     return templates.TemplateResponse("signals.html", ctx)
 
 
+@router.get("/signals/analytics", response_class=HTMLResponse)
+async def signals_analytics(request: Request):
+    from app.db.database import get_win_rate_stats
+    ctx = _system_ctx()
+    ctx.update(request=request, stats=get_win_rate_stats())
+    return templates.TemplateResponse("signals_analytics.html", ctx)
+
+
+@router.get("/signals/{signal_id}", response_class=HTMLResponse)
+async def signal_detail(request: Request, signal_id: int):
+    from app.db.database import get_signal_detail
+    from fastapi import HTTPException
+    detail = get_signal_detail(
+        signal_id,
+        staleness_window_secs=settings.coinglass_poll_interval * 2,
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Signal not found")
+    ctx = _system_ctx()
+    ctx.update(request=request, signal=detail)
+    return templates.TemplateResponse("signal_detail.html", ctx)
+
+
 @router.get("/orders", response_class=HTMLResponse)
 async def orders_page(request: Request):
     ctx = _system_ctx()
@@ -162,22 +183,123 @@ async def orders_page(request: Request):
 
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request):
+    from app.risk.engine import get_risk_config
+    cfg = get_risk_config()
+    saved = request.query_params.get("saved") == "1"
     ctx = _system_ctx()
     ctx.update(
         request=request,
-        allowed_symbols=settings.allowed_symbols,
-        max_position_size_usd=settings.max_position_size_usd,
-        max_daily_loss_usd=settings.max_daily_loss_usd,
-        max_leverage=settings.max_leverage,
-        max_concurrent_positions=settings.max_concurrent_positions,
-        per_trade_risk_pct=settings.per_trade_risk_pct,
-        cooldown_minutes=settings.cooldown_minutes_after_stop,
+        allowed_symbols=cfg["allowed_symbols"],
+        max_position_size_usd=cfg["max_position_size_usd"],
+        max_daily_loss_usd=cfg["max_daily_loss_usd"],
+        max_leverage=cfg["max_leverage"],
+        max_concurrent_positions=cfg["max_concurrent_positions"],
+        per_trade_risk_pct=cfg["per_trade_risk_pct"],
+        cooldown_minutes=cfg["cooldown_minutes"],
         coinglass_configured=settings.coinglass_configured,
         hyperliquid_configured=settings.hyperliquid_configured,
         telegram_configured=settings.telegram_configured,
         auto_execute=settings.auto_execute,
+        saved=saved,
     )
     return templates.TemplateResponse("settings.html", ctx)
+
+
+@router.post("/settings", response_class=HTMLResponse)
+async def settings_save(request: Request):
+    from app.db.database import set_setting
+    from app.risk.engine import get_risk_config
+
+    form = await request.form()
+    errors = {}
+
+    def _parse_float(key: str, min_val: float = 0.0):
+        raw = (form.get(key) or "").strip()
+        try:
+            val = float(raw)
+            if val <= min_val:
+                return None, f"Must be > {min_val}"
+            return val, None
+        except ValueError:
+            return None, "Must be a number"
+
+    def _parse_int(key: str, min_val: int = 0):
+        raw = (form.get(key) or "").strip()
+        try:
+            val = int(raw)
+            if val <= min_val:
+                return None, f"Must be > {min_val}"
+            return val, None
+        except ValueError:
+            return None, "Must be a whole number"
+
+    max_position, err = _parse_float("max_position_size_usd")
+    if err:
+        errors["max_position_size_usd"] = err
+
+    max_leverage, err = _parse_float("max_leverage")
+    if err:
+        errors["max_leverage"] = err
+
+    max_daily_loss, err = _parse_float("max_daily_loss_usd")
+    if err:
+        errors["max_daily_loss_usd"] = err
+
+    max_concurrent, err = _parse_int("max_concurrent_positions")
+    if err:
+        errors["max_concurrent_positions"] = err
+
+    per_trade_risk, err = _parse_float("per_trade_risk_pct")
+    if err:
+        errors["per_trade_risk_pct"] = err
+
+    cooldown, err = _parse_int("cooldown_minutes", min_val=-1)
+    if err:
+        errors["cooldown_minutes"] = err
+
+    allowed_symbols_raw = (form.get("allowed_symbols") or "").strip()
+    allowed_list = [s.strip().upper() for s in allowed_symbols_raw.split(",") if s.strip()]
+    if not allowed_list:
+        errors["allowed_symbols"] = "At least one symbol required"
+
+    def _render_settings(extra=None):
+        cfg = get_risk_config()
+        ctx = _system_ctx()
+        ctx.update(
+            request=request,
+            allowed_symbols=cfg["allowed_symbols"],
+            max_position_size_usd=cfg["max_position_size_usd"],
+            max_daily_loss_usd=cfg["max_daily_loss_usd"],
+            max_leverage=cfg["max_leverage"],
+            max_concurrent_positions=cfg["max_concurrent_positions"],
+            per_trade_risk_pct=cfg["per_trade_risk_pct"],
+            cooldown_minutes=cfg["cooldown_minutes"],
+            coinglass_configured=settings.coinglass_configured,
+            hyperliquid_configured=settings.hyperliquid_configured,
+            telegram_configured=settings.telegram_configured,
+            auto_execute=settings.auto_execute,
+            errors=errors,
+            **(extra or {}),
+        )
+        return templates.TemplateResponse("settings.html", ctx)
+
+    if errors:
+        return _render_settings()
+
+    try:
+        set_setting("max_position_size_usd", str(max_position))
+        set_setting("max_leverage", str(max_leverage))
+        set_setting("max_daily_loss_usd", str(max_daily_loss))
+        set_setting("max_concurrent_positions", str(max_concurrent))
+        set_setting("per_trade_risk_pct", str(per_trade_risk))
+        set_setting("cooldown_minutes", str(cooldown))
+        set_setting("allowed_symbols", ",".join(allowed_list))
+        log_event("settings_saved", "Risk settings updated via UI")
+    except Exception as exc:
+        logger.error(f"Failed to save settings: {exc}")
+        return _render_settings({"save_error": "Failed to save settings. Please try again."})
+
+    return RedirectResponse("/settings?saved=1", status_code=303)
 
 
 # ---------------------------------------------------------------------------
@@ -276,16 +398,18 @@ async def control_test_telegram(request: Request):
     except Exception as exc:
         result = str(exc)
 
+    from app.risk.engine import get_risk_config
+    cfg = get_risk_config()
     ctx = _system_ctx()
     ctx.update(
         request=request,
-        allowed_symbols=settings.allowed_symbols,
-        max_position_size_usd=settings.max_position_size_usd,
-        max_daily_loss_usd=settings.max_daily_loss_usd,
-        max_leverage=settings.max_leverage,
-        max_concurrent_positions=settings.max_concurrent_positions,
-        per_trade_risk_pct=settings.per_trade_risk_pct,
-        cooldown_minutes=settings.cooldown_minutes_after_stop,
+        allowed_symbols=cfg["allowed_symbols"],
+        max_position_size_usd=cfg["max_position_size_usd"],
+        max_daily_loss_usd=cfg["max_daily_loss_usd"],
+        max_leverage=cfg["max_leverage"],
+        max_concurrent_positions=cfg["max_concurrent_positions"],
+        per_trade_risk_pct=cfg["per_trade_risk_pct"],
+        cooldown_minutes=cfg["cooldown_minutes"],
         coinglass_configured=settings.coinglass_configured,
         hyperliquid_configured=settings.hyperliquid_configured,
         telegram_configured=settings.telegram_configured,
@@ -293,6 +417,12 @@ async def control_test_telegram(request: Request):
         telegram_test_result=result,
     )
     return templates.TemplateResponse("settings.html", ctx)
+
+
+@router.get("/api/positions")
+async def api_positions():
+    """JSON endpoint for dashboard auto-refresh."""
+    return _current_positions()
 
 
 @router.get("/api/status")
