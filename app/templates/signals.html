@@ -25,11 +25,11 @@
     {% for s in signals %}
     <tr>
       <td>{{ s.id }}</td>
-      <td>{{ s.symbol }}</td>
+      <td><a href="/signals/{{ s.id }}">{{ s.symbol }}</a></td>
       <td class="{{ s.direction }}">{{ s.direction | upper }}</td>
       <td>{{ s.strategy_type or "—" }}</td>
       <td>{{ s.regime or "—" }}</td>
-      <td>{{ "%.0f" | format(s.confidence) }}</td>
+      <td>{% set conf_color = '#6fcf6f' if s.confidence >= 70 else ('#f2c94c' if s.confidence >= 50 else '#eb5757') %}<span style="color:{{ conf_color }};font-weight:bold;">{{ s.confidence | int }}</span></td>
       <td>{{ s.reasoning }}</td>
       <td>{{ s.status }}</td>
       <td>{% if s.suggested_size %}{{ "%.2f" | format(s.suggested_size) }}{% else %}—{% endif %}</td>
