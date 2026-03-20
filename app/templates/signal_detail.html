@@ -1,3 +1,82 @@
 {% extends "base.html" %}
-{% block title %}Signal Detail{% endblock %}
-{% block content %}<h1>Signal Detail</h1><p class="muted">Coming soon.</p>{% endblock %}
+{% block title %}Signal #{{ signal.id }} – {{ signal.symbol }}{% endblock %}
+
+{% block content %}
+<h1>Signal #{{ signal.id }} — {{ signal.symbol }} <span class="{{ signal.direction }}">{{ signal.direction | upper }}</span></h1>
+<p><a href="/signals">← Back to signals</a></p>
+
+<!-- Metadata -->
+<div class="section">
+  <h2>Signal Metadata</h2>
+  <div class="grid">
+    <div class="card"><div class="stat-label">Symbol</div><div class="stat-value">{{ signal.symbol }}</div></div>
+    <div class="card"><div class="stat-label">Direction</div><div class="stat-value {{ signal.direction }}">{{ signal.direction | upper }}</div></div>
+    <div class="card">
+      <div class="stat-label">Confidence</div>
+      {% set c = signal.confidence %}
+      <div class="stat-value" style="color:{% if c >= 70 %}#6fcf6f{% elif c >= 50 %}#f2c94c{% else %}#eb5757{% endif %}">{{ c | int }}</div>
+    </div>
+    <div class="card"><div class="stat-label">Strategy</div><div class="stat-value">{{ signal.strategy_type }}</div></div>
+    <div class="card"><div class="stat-label">Regime</div><div class="stat-value">{{ signal.regime }}</div></div>
+    <div class="card"><div class="stat-label">Status</div><div class="stat-value">{{ signal.status }}</div></div>
+    <div class="card">
+      <div class="stat-label">Price at Signal</div>
+      <div class="stat-value">{% if signal.price_at_signal %}${{ "%.2f" | format(signal.price_at_signal) }}{% else %}—{% endif %}</div>
+    </div>
+    <div class="card"><div class="stat-label">Time</div><div class="stat-value">{{ signal.created_at | chicago }}</div></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="stat-label">Reasoning</div>
+    <div>{{ signal.reasoning }}</div>
+  </div>
+</div>
+
+<!-- Market Context -->
+<div class="section">
+  <h2>Market Context at Signal Time</h2>
+  {% if signal.market_context %}
+  {% set ctx = signal.market_context %}
+  <div class="grid">
+    <div class="card"><div class="stat-label">Funding Rate</div><div class="stat-value">{% if ctx.funding_rate is not none %}{{ "%.4f" | format(ctx.funding_rate * 100) }}%{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="stat-label">OI 1h%</div><div class="stat-value">{% if ctx.oi_change_1h_pct is not none %}{{ "%+.2f" | format(ctx.oi_change_1h_pct) }}%{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="stat-label">OI 4h%</div><div class="stat-value">{% if ctx.oi_change_4h_pct is not none %}{{ "%+.2f" | format(ctx.oi_change_4h_pct) }}%{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="stat-label">Taker Buy 1h</div><div class="stat-value">{% if ctx.taker_buy_ratio_1h is not none %}{{ "%.0f" | format(ctx.taker_buy_ratio_1h * 100) }}%{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="stat-label">Taker Buy 4h</div><div class="stat-value">{% if ctx.taker_buy_ratio_4h is not none %}{{ "%.0f" | format(ctx.taker_buy_ratio_4h * 100) }}%{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="stat-label">Long Liq 1h</div><div class="stat-value">{% if ctx.long_liq_1h_usd %}${{ "%.0f" | format(ctx.long_liq_1h_usd / 1000) }}k{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="stat-label">Short Liq 1h</div><div class="stat-value">{% if ctx.short_liq_1h_usd %}${{ "%.0f" | format(ctx.short_liq_1h_usd / 1000) }}k{% else %}—{% endif %}</div></div>
+  </div>
+  {% else %}
+  <p class="muted">Market context unavailable at signal time.</p>
+  {% endif %}
+</div>
+
+<!-- Outcome Timeline -->
+<div class="section">
+  <h2>Outcome Timeline</h2>
+  {% if signal.price_at_signal is none %}
+  <p class="muted">Price not recorded at signal time — outcome tracking unavailable.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>Horizon</th><th>Entry Price</th><th>Check Price</th><th>Move</th><th>Result</th></tr>
+    </thead>
+    <tbody>
+      {% for horizon in ['1h', '4h', '24h'] %}
+      {% set outcome = signal.outcomes.get(horizon) %}
+      <tr>
+        <td>{{ horizon }}</td>
+        <td>${{ "%.2f" | format(signal.price_at_signal) }}</td>
+        {% if outcome %}
+        <td>${{ "%.2f" | format(outcome.price_at_check) }}</td>
+        <td class="{{ 'long' if outcome.pct_move >= 0 else 'short' }}">{{ "%+.2f" | format(outcome.pct_move * 100) }}%</td>
+        <td>{% if outcome.direction_correct %}<span style="color:#6fcf6f">✓ Correct</span>{% else %}<span style="color:#eb5757">✗ Wrong</span>{% endif %}</td>
+        {% else %}
+        <td class="muted">—</td><td class="muted">—</td><td class="muted">Pending</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}
