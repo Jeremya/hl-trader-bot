@@ -21,7 +21,7 @@
     <div class="card"><div class="stat-label">Status</div><div class="stat-value">{{ signal.status }}</div></div>
     <div class="card">
       <div class="stat-label">Price at Signal</div>
-      <div class="stat-value">{% if signal.price_at_signal %}${{ "%.2f" | format(signal.price_at_signal) }}{% else %}—{% endif %}</div>
+      <div class="stat-value">{% if signal.price_at_signal is not none %}${{ "%.2f" | format(signal.price_at_signal) }}{% else %}—{% endif %}</div>
     </div>
     <div class="card"><div class="stat-label">Time</div><div class="stat-value">{{ signal.created_at | chicago }}</div></div>
   </div>
