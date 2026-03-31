@@ -15,9 +15,10 @@
 | File | Action | What changes |
 |---|---|---|
 | `app/strategy/engine.py` | Modify | Add `REGIME_PERSIST_TICKS`, `ACTIONABLE_REGIMES`, `_regime_persists()`; insert gate in `run_strategy()` |
-| `tests/test_regime_persistence.py` | Create | 6 unit tests for `_regime_persists()` + 4 integration tests for `run_strategy()` gate |
-| `tests/test_engine.py` | Modify | Add `_seed_features` helper; seed rows in 7 existing tests that expect a signal |
-| `tests/test_signal_outcomes.py` | Modify | Seed rows in 2 existing tests that call `run_strategy()` |
+| `tests/conftest.py` | Create | Shared `_seed_features(conn, symbol, regime, n=3)` helper used by all test files |
+| `tests/test_regime_persistence.py` | Create | 6 unit tests for `_regime_persists()` + 5 integration tests for `run_strategy()` gate (includes trending_bear) |
+| `tests/test_engine.py` | Modify | Seed rows in 7 existing tests that expect a signal (uses conftest helper) |
+| `tests/test_signal_outcomes.py` | Modify | Seed rows in 2 existing tests that call `run_strategy()` (uses conftest helper) |
 
 ---
 
@@ -51,22 +52,20 @@ market_data_loop() (orchestrator.py)
 
 ---
 
-## Task 1: `_regime_persists()` — unit tests + implementation
+## Task 1: Shared helper + `_regime_persists()` unit tests + implementation
 
 **Files:**
+- Create: `tests/conftest.py`
 - Create: `tests/test_regime_persistence.py`
 - Modify: `app/strategy/engine.py`
 
-- [ ] **Step 1: Create the test file with 6 unit tests**
+- [ ] **Step 1: Create `tests/conftest.py` with the shared seeding helper**
 
-Create `tests/test_regime_persistence.py`:
+Create `tests/conftest.py`:
 
 ```python
-"""Tests for _regime_persists() and the run_strategy() persistence gate."""
-import pytest
+"""Shared pytest fixtures and helpers for the test suite."""
 from datetime import datetime, timedelta, timezone
-
-from app.db.models import MarketFeatures
 
 
 def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
@@ -75,7 +74,9 @@ def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
     Rows are staggered 1 second apart ending at now(), so the n most-recent
     rows for this symbol all show `regime`. Uses strftime format
     "YYYY-MM-DD HH:MM:SS" to match DEFAULT CURRENT_TIMESTAMP in production.
-    Must be called inside a `with get_db() as conn:` block so rows commit.
+
+    MUST be called inside `with get_db() as conn:` so the rows commit before
+    _regime_persists() opens its own connection and queries them.
     """
     now = datetime.now(timezone.utc)
     for i in range(n):
@@ -85,6 +86,19 @@ def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
             " VALUES (?, ?, ?)",
             (symbol, regime, ts),
         )
+```
+
+- [ ] **Step 2: Create the test file with 6 unit tests**
+
+Create `tests/test_regime_persistence.py`:
+
+```python
+"""Tests for _regime_persists() and the run_strategy() persistence gate."""
+import pytest
+from datetime import datetime, timedelta, timezone
+
+from app.db.models import MarketFeatures
+from conftest import _seed_features
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +219,7 @@ def test_persists_different_symbol_ignored(tmp_path, monkeypatch):
     assert _regime_persists("BTC", "trending_bull") is False
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 3: Run tests to verify they fail**
 
 ```bash
 cd /Users/jeremy/dev/trading-ralph-hl
@@ -214,7 +228,7 @@ pytest tests/test_regime_persistence.py -v 2>&1 | head -30
 
 Expected: ImportError or AttributeError — `_regime_persists` does not exist yet.
 
-- [ ] **Step 3: Add constants and `_regime_persists()` to `engine.py`**
+- [ ] **Step 4: Add constants and `_regime_persists()` to `engine.py`**
 
 In `app/strategy/engine.py`, add after the existing constants (after line 21):
 
@@ -246,18 +260,18 @@ def _regime_persists(symbol: str, regime_value: str, n: int = REGIME_PERSIST_TIC
     return all(row["regime"] == regime_value for row in rows)
 ```
 
-- [ ] **Step 4: Run unit tests to verify they pass**
+- [ ] **Step 5: Run unit tests to verify they pass**
 
 ```bash
-pytest tests/test_regime_persistence.py -v -k "not test_signal and not test_run"
+pytest tests/test_regime_persistence.py -v -k "not test_signal and not test_run and not test_squeeze and not test_non_actionable"
 ```
 
 Expected: 6 PASSED.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add app/strategy/engine.py tests/test_regime_persistence.py
+git add app/strategy/engine.py tests/conftest.py tests/test_regime_persistence.py
 git commit -m "feat: add _regime_persists() with REGIME_PERSIST_TICKS=3"
 ```
 
@@ -269,7 +283,7 @@ git commit -m "feat: add _regime_persists() with REGIME_PERSIST_TICKS=3"
 - Modify: `tests/test_regime_persistence.py` (append integration tests)
 - Modify: `app/strategy/engine.py` (add gate in `run_strategy()`)
 
-- [ ] **Step 1: Append 4 integration tests to `tests/test_regime_persistence.py`**
+- [ ] **Step 1: Append 5 integration tests to `tests/test_regime_persistence.py`**
 
 Append to the end of `tests/test_regime_persistence.py`:
 
@@ -277,6 +291,8 @@ Append to the end of `tests/test_regime_persistence.py`:
 # ---------------------------------------------------------------------------
 # Integration tests: persistence gate inside run_strategy()
 # ---------------------------------------------------------------------------
+from conftest import _seed_features  # already imported at top of file
+
 
 def bull_features(symbol: str = "BTC") -> MarketFeatures:
     """Features that produce a trending_bull regime and a high-confidence signal."""
@@ -348,6 +364,29 @@ def test_squeeze_flush_signal_blocked_when_not_persisted(tmp_path, monkeypatch):
     assert eng.run_strategy(features) is None
 
 
+def test_trending_bear_signal_blocked_when_not_persisted(tmp_path, monkeypatch):
+    """trending_bear is in ACTIONABLE_REGIMES — only 2 rows → blocked."""
+    from app.db.database import init_db, get_db
+    from app.config import settings
+    from app.strategy import engine as eng
+
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
+    init_db()
+    eng._last_signal_time.clear()
+
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "trending_bear", 2)
+
+    bear = MarketFeatures(
+        symbol="BTC",
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=4.0,
+        taker_buy_ratio_1h=0.35,
+        funding_rate=-0.0002,
+    )
+    assert eng.run_strategy(bear) is None
+
+
 def test_non_actionable_regime_returns_none_without_features(tmp_path, monkeypatch):
     """range_bound regime: gate is never reached, returns None without seeding."""
     from app.db.database import init_db
@@ -372,10 +411,10 @@ def test_non_actionable_regime_returns_none_without_features(tmp_path, monkeypat
 - [ ] **Step 2: Run integration tests to verify they fail**
 
 ```bash
-pytest tests/test_regime_persistence.py -v -k "test_signal or test_squeeze or test_non_actionable"
+pytest tests/test_regime_persistence.py -v -k "test_signal or test_squeeze or test_non_actionable or test_trending_bear"
 ```
 
-Expected: 3–4 FAILED (gate not yet in `run_strategy`).
+Expected: 4–5 FAILED (gate not yet in `run_strategy`).
 
 - [ ] **Step 3: Add the gate to `run_strategy()` in `engine.py`**
 
@@ -457,7 +496,7 @@ def run_strategy(features: MarketFeatures) -> Optional[Signal]:
 pytest tests/test_regime_persistence.py -v
 ```
 
-Expected: All 10 PASSED.
+Expected: All 11 PASSED.
 
 - [ ] **Step 5: Commit**
 
@@ -484,29 +523,15 @@ pytest tests/test_engine.py tests/test_signal_outcomes.py -v 2>&1 | grep -E "PAS
 
 Expected: Several FAILED in both files (tests that assert `signal is not None`).
 
-- [ ] **Step 2: Add `_seed_features` helper to `test_engine.py`**
+- [ ] **Step 2: Import `_seed_features` from `conftest` in `test_engine.py`**
 
-After the `reset_cooldown()` function (after line 9), add:
+At the top of `tests/test_engine.py`, add:
 
 ```python
-def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
-    """Insert n market_features rows so _regime_persists() passes for this symbol/regime.
-
-    Must be called inside `with get_db() as conn:` so rows commit before
-    run_strategy() opens its own connection.
-    Timestamps are staggered 1s apart ending at now() — always newer than
-    any previously seeded rows, so ORDER BY captured_at DESC picks these up.
-    """
-    from datetime import datetime, timedelta, timezone
-    now = datetime.now(timezone.utc)
-    for i in range(n):
-        ts = (now - timedelta(seconds=n - 1 - i)).strftime("%Y-%m-%d %H:%M:%S")
-        conn.execute(
-            "INSERT INTO market_features (symbol, regime, captured_at)"
-            " VALUES (?, ?, ?)",
-            (symbol, regime, ts),
-        )
+from conftest import _seed_features
 ```
+
+pytest adds `tests/` to `sys.path`, so `from conftest import _seed_features` works without a package qualifier.
 
 - [ ] **Step 3: Update tests in `test_engine.py` that expect a signal**
 
@@ -651,9 +676,15 @@ Expected: All PASSED.
 
 - [ ] **Step 5: Update the two affected tests in `test_signal_outcomes.py`**
 
-Both tests use `tmp_path` + `monkeypatch`. Seed rows inside the patched DB context, after `init_db()`.
+First add the import at the top of `tests/test_signal_outcomes.py`:
 
-**`test_save_signal_persists_price_at_signal`** — add seeding after `init_db()`:
+```python
+from conftest import _seed_features
+```
+
+Both affected tests use `tmp_path` + `monkeypatch`. Seed inside the patched DB context, after `init_db()`.
+
+**`test_save_signal_persists_price_at_signal`** — add 3 lines after `init_db()`:
 
 ```python
 def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
@@ -662,24 +693,16 @@ def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
     from app.config import settings
     from app.strategy.engine import run_strategy, save_signal
     from app.db.models import MarketFeatures
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     from app.strategy import engine as eng
 
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
     init_db()
     eng._last_signal_time.clear()
 
-    # Seed 3 trending_bull rows so the persistence gate passes.
-    # Must be inside with get_db() to commit to the patched DB.
-    now = datetime.now(timezone.utc)
+    # Seed rows into the patched DB so the persistence gate passes.
     with get_db() as conn:
-        for i in range(3):
-            ts = (now - timedelta(seconds=2 - i)).strftime("%Y-%m-%d %H:%M:%S")
-            conn.execute(
-                "INSERT INTO market_features (symbol, regime, captured_at)"
-                " VALUES (?, ?, ?)",
-                ("BTC", "trending_bull", ts),
-            )
+        _seed_features(conn, "BTC", "trending_bull")
 
     features = MarketFeatures(
         symbol="BTC",
@@ -700,7 +723,7 @@ def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
     assert row["price_at_signal"] == 105.0
 ```
 
-**`test_save_signal_price_defaults_to_none`** — identical seeding block:
+**`test_save_signal_price_defaults_to_none`** — same seeding block:
 
 ```python
 def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
@@ -709,23 +732,16 @@ def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
     from app.config import settings
     from app.strategy.engine import run_strategy, save_signal
     from app.db.models import MarketFeatures
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     from app.strategy import engine as eng
 
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
     init_db()
     eng._last_signal_time.clear()
 
-    # Seed 3 trending_bull rows so the persistence gate passes.
-    now = datetime.now(timezone.utc)
+    # Seed rows into the patched DB so the persistence gate passes.
     with get_db() as conn:
-        for i in range(3):
-            ts = (now - timedelta(seconds=2 - i)).strftime("%Y-%m-%d %H:%M:%S")
-            conn.execute(
-                "INSERT INTO market_features (symbol, regime, captured_at)"
-                " VALUES (?, ?, ?)",
-                ("BTC", "trending_bull", ts),
-            )
+        _seed_features(conn, "BTC", "trending_bull")
 
     features = MarketFeatures(
         symbol="BTC",
@@ -766,7 +782,7 @@ Expected: All tests PASSED with no failures.
 
 ```bash
 git add tests/test_engine.py tests/test_signal_outcomes.py
-git commit -m "test: seed market_features fixtures for regime persistence gate"
+git commit -m "test: update fixtures for regime persistence gate"
 ```
 
 ---
