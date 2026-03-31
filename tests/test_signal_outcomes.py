@@ -2,6 +2,7 @@
 import sqlite3
 import pytest
 from app.db.database import get_db, init_db
+from conftest import _seed_features
 
 
 def test_price_at_signal_column_exists():
@@ -95,14 +96,17 @@ def test_signal_outcome_model():
 
 def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
     """save_signal(signal, price=105.0) stores price_at_signal in the DB."""
-    from app.db.database import init_db, get_db
-    from app.config import settings
+    from app.db.database import get_db
     from app.strategy.engine import run_strategy, save_signal
     from app.db.models import MarketFeatures
     from datetime import datetime, timezone
+    from app.strategy import engine as eng
 
-    monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
-    init_db()
+    eng._last_signal_time.clear()
+
+    # Seed rows so the persistence gate passes.
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "trending_bull")
 
     features = MarketFeatures(
         symbol="BTC",
@@ -111,8 +115,6 @@ def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
         taker_buy_ratio_1h=0.65,
         funding_rate=0.0002,
     )
-    from app.strategy import engine as eng
-    eng._last_signal_time.clear()
     signal = run_strategy(features)
     assert signal is not None
 
@@ -127,14 +129,17 @@ def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
 
 def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
     """save_signal(signal) without price stores NULL price_at_signal."""
-    from app.db.database import init_db, get_db
-    from app.config import settings
+    from app.db.database import get_db
     from app.strategy.engine import run_strategy, save_signal
     from app.db.models import MarketFeatures
     from datetime import datetime, timezone
+    from app.strategy import engine as eng
 
-    monkeypatch.setattr(settings, "database_path", str(tmp_path / "test.db"))
-    init_db()
+    eng._last_signal_time.clear()
+
+    # Seed rows so the persistence gate passes.
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "trending_bull")
 
     features = MarketFeatures(
         symbol="BTC",
@@ -143,8 +148,6 @@ def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
         taker_buy_ratio_1h=0.65,
         funding_rate=0.0002,
     )
-    from app.strategy import engine as eng
-    eng._last_signal_time.clear()
     signal = run_strategy(features)
     assert signal is not None
 
