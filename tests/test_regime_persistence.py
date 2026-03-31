@@ -96,3 +96,105 @@ def test_persists_different_symbol_ignored():
         _seed_features(conn, "ETH", "trending_bull", 3)
 
     assert _regime_persists("BTC", "trending_bull") is False
+
+
+# ---------------------------------------------------------------------------
+# Integration tests: persistence gate inside run_strategy()
+# ---------------------------------------------------------------------------
+
+def bull_features(symbol: str = "BTC") -> MarketFeatures:
+    """Features that produce a trending_bull regime and a high-confidence signal."""
+    return MarketFeatures(
+        symbol=symbol,
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=4.0,
+        taker_buy_ratio_1h=0.65,
+        funding_rate=0.0002,
+    )
+
+
+def test_signal_blocked_when_regime_not_persisted():
+    """Only 2 trending_bull rows → gate blocks signal."""
+    from app.db.database import get_db
+    from app.strategy import engine as eng
+
+    eng._last_signal_time.clear()
+
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "trending_bull", 2)  # 1 short of required
+
+    assert eng.run_strategy(bull_features("BTC")) is None
+
+
+def test_signal_fires_when_regime_persists():
+    """3 trending_bull rows → gate passes, signal fires."""
+    from app.db.database import get_db
+    from app.strategy import engine as eng
+
+    eng._last_signal_time.clear()
+
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "trending_bull", 3)
+
+    signal = eng.run_strategy(bull_features("BTC"))
+    assert signal is not None
+    assert signal.direction == "long"
+
+
+def test_squeeze_flush_signal_blocked_when_not_persisted():
+    """squeeze_flush regime also requires persistence — only 1 row → blocked."""
+    from app.db.database import get_db
+    from app.strategy import engine as eng
+
+    eng._last_signal_time.clear()
+
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "squeeze_flush", 1)
+
+    # squeeze_flush features: high OI drop + liquidation spike (reversal signal path)
+    features = MarketFeatures(
+        symbol="BTC",
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=-8.0,
+        taker_buy_ratio_1h=0.72,
+        long_liq_1h_usd=2_500_000,
+        funding_rate=0.0,
+    )
+    assert eng.run_strategy(features) is None
+
+
+def test_trending_bear_signal_blocked_when_not_persisted():
+    """trending_bear is in ACTIONABLE_REGIMES — only 2 rows → blocked."""
+    from app.db.database import get_db
+    from app.strategy import engine as eng
+
+    eng._last_signal_time.clear()
+
+    with get_db() as conn:
+        _seed_features(conn, "BTC", "trending_bear", 2)
+
+    bear = MarketFeatures(
+        symbol="BTC",
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=4.0,
+        taker_buy_ratio_1h=0.35,
+        funding_rate=-0.0002,
+    )
+    assert eng.run_strategy(bear) is None
+
+
+def test_non_actionable_regime_returns_none_without_features():
+    """range_bound regime: gate is never reached, returns None without seeding."""
+    from app.strategy import engine as eng
+
+    eng._last_signal_time.clear()
+
+    flat = MarketFeatures(
+        symbol="BTC",
+        timestamp=datetime.now(timezone.utc),
+        oi_change_1h_pct=0.2,
+        taker_buy_ratio_1h=0.51,
+    )
+    # 0 rows in market_features — if gate ran, it would block. But range_bound
+    # never reaches the gate; scoring modules return None first.
+    assert eng.run_strategy(flat) is None

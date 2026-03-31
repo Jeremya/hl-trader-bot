@@ -77,10 +77,12 @@ def _regime_persists(symbol: str, regime_value: str, n: int = REGIME_PERSIST_TIC
 def run_strategy(features: MarketFeatures) -> Optional[Signal]:
     """
     Full strategy pipeline for one symbol.
-    1. Cooldown check
+    1. Open-position check
     2. Regime classification
-    3. Trend module, then reversal module
-    4. Final confidence gate
+    3. Persistence gate (actionable regimes only)
+    4. Trend module, then reversal module
+    5. Final confidence gate
+    6. Cooldown check
     """
     if _has_open_position(features.symbol):
         logger.debug(f"{features.symbol}: skipping – open position already exists")
@@ -88,6 +90,16 @@ def run_strategy(features: MarketFeatures) -> Optional[Signal]:
 
     regime_result = classify_regime(features)
     logger.debug(f"{features.symbol}: regime={regime_result.regime.value}")
+
+    # Persistence gate: only fire if this regime has held for REGIME_PERSIST_TICKS
+    # consecutive ticks. Prevents signals on transient 1-2 tick regime flips.
+    if regime_result.regime.value in ACTIONABLE_REGIMES:
+        if not _regime_persists(features.symbol, regime_result.regime.value):
+            logger.debug(
+                f"{features.symbol}: regime {regime_result.regime.value!r} "
+                f"not yet persisted for {REGIME_PERSIST_TICKS} ticks"
+            )
+            return None
 
     signal = score_trend(features, regime_result)
     if signal is None:
