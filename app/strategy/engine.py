@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 SIGNAL_COOLDOWN_HOURS = 4
 MIN_EMIT_CONFIDENCE   = 35.0
+REGIME_PERSIST_TICKS = 3  # consecutive ticks required before firing a signal
+ACTIONABLE_REGIMES   = frozenset({"trending_bull", "trending_bear", "squeeze_flush"})
 
 _last_signal_time: Dict[tuple[str, str, str], datetime] = {}
 
@@ -50,6 +52,26 @@ def _has_open_position(symbol: str) -> bool:
             (symbol,),
         ).fetchone()[0]
         return simulated > 0
+
+
+def _regime_persists(symbol: str, regime_value: str, n: int = REGIME_PERSIST_TICKS) -> bool:
+    """Return True only if the last n market_features rows for symbol all show regime_value.
+
+    Uses the same get_db() pattern as _has_open_position. Opens its own
+    connection — no conn argument needed from run_strategy().
+
+    market_data_loop() calls _save_features() before run_strategy(), so the
+    current tick's regime IS already in the DB when this query runs.
+    """
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT regime FROM market_features"
+            " WHERE symbol = ? ORDER BY captured_at DESC LIMIT ?",
+            (symbol, n),
+        ).fetchall()
+    if len(rows) < n:
+        return False
+    return all(row["regime"] == regime_value for row in rows)
 
 
 def run_strategy(features: MarketFeatures) -> Optional[Signal]:

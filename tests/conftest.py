@@ -1,6 +1,8 @@
-"""Shared test fixtures."""
+"""Shared pytest fixtures and helpers for the test suite."""
 
 import os
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from app.db.database import init_db
@@ -17,3 +19,23 @@ def temp_db(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", db_path)
     init_db()
     yield
+
+
+def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
+    """Insert n market_features rows for symbol with the given regime.
+
+    Rows are staggered 1 second apart ending at now(), so the n most-recent
+    rows for this symbol all show `regime`. Uses strftime format
+    "YYYY-MM-DD HH:MM:SS" to match DEFAULT CURRENT_TIMESTAMP in production.
+
+    MUST be called inside `with get_db() as conn:` so the rows commit before
+    _regime_persists() opens its own connection and queries them.
+    """
+    now = datetime.now(timezone.utc)
+    for i in range(n):
+        ts = (now - timedelta(seconds=n - 1 - i)).strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute(
+            "INSERT INTO market_features (symbol, regime, captured_at)"
+            " VALUES (?, ?, ?)",
+            (symbol, regime, ts),
+        )
