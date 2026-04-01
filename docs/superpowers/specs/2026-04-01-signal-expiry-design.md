@@ -42,13 +42,16 @@ def _expire_stale_signals() -> None:
     """Mark 'new' signals older than SIGNAL_EXPIRY_HOURS as 'expired'."""
     try:
         with get_db() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE signals SET status = 'expired'"
                 " WHERE status = 'new'"
                 " AND created_at < datetime('now', ?)",
                 (f"-{SIGNAL_EXPIRY_HOURS} hours",),
             )
-        logger.debug("Expired stale signals")
+        if cur.rowcount:
+            logger.info(f"Expired {cur.rowcount} stale signal(s)")
+        else:
+            logger.debug("_expire_stale_signals: no stale signals")
     except Exception as exc:
         logger.error(f"Failed to expire stale signals: {exc}")
 ```
@@ -69,25 +72,35 @@ while _running:
 
 ### Approval gate
 
-No new code required. The existing double-approve guard in `_process_approval()` (`handlers.py:171`) already checks `if signal_row["status"] not in ("new",)` — an `expired` signal is caught and returns `"Signal N already processed (status: expired)"`.
+No new code required. `_process_approval()` atomically claims the signal with `UPDATE signals SET status='processing' WHERE id=? AND status='new'` and checks `rowcount==1`. An `expired` signal has `status='expired'` (not `'new'`), so `rowcount` is 0 and the handler replies `"Signal N already processed (status: expired)"` — no trade is attempted.
 
 ### Signal status state machine
 
 ```
-                  ┌──────────────────────────┐
-                  │         new              │
-                  └──┬───────┬──────────┬───┘
-                     │       │          │
-               user  │  user │  >1h no  │
-               approve│  reject│  action  │
-                     ▼       ▼          ▼
-               approved  rejected    expired   (terminal)
-                  │
-       risk pass  │  risk fail
-                  ├──────────────► blocked    (terminal)
-                  ▼
-              executed / failed               (terminal)
+              ┌──────────────────────────────────────┐
+              │                new                   │
+              └──┬────────────┬───────────┬──────────┘
+                 │            │           │
+           atomic│      user  │  >1h no   │
+            claim│     reject │  action   │
+                 ▼            ▼           ▼
+           processing      rejected    expired    (terminal)
+              │  │
+   success │  │  │ unhandled exception
+           │  ▼  ▼
+           │ failed                              (terminal)
+           ▼
+        risk check
+           │  │
+     pass  │  │  fail
+           ▼  ▼
+       approved  blocked                         (terminal)
+           │
+           ▼
+       executed / failed                         (terminal)
 ```
+
+Note: `processing` is a transient state that lasts only as long as the approval handler executes (~seconds). The try/except in `_process_approval()` ensures it resolves to `failed` on any unhandled exception. `_expire_stale_signals()` only operates on `new` — it does not touch `processing` signals.
 
 ---
 
@@ -114,5 +127,5 @@ No new code required. The existing double-approve guard in `_process_approval()`
 |---|---|---|
 | `test_expire_marks_old_new_signal` | `new` signal created 2h ago | `status='expired'` |
 | `test_expire_ignores_recent_signal` | `new` signal created 30 min ago | `status='new'` (unchanged) |
-| `test_expire_ignores_non_new_statuses` | `rejected`, `executed`, `blocked`, `failed` signals (all old) | all unchanged |
+| `test_expire_ignores_non_new_statuses` | `rejected`, `executed`, `blocked`, `failed`, `processing` signals (all old) | all unchanged |
 | `test_approving_expired_signal_blocked` | signal set to `expired`, user calls `_process_approval('approve', ...)` | `"already processed"` reply, no preview created |

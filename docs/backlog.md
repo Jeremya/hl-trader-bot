@@ -38,6 +38,8 @@ Priority order within each phase. Add new items to the appropriate phase.
 
 ## Signal Expiry – Deferred
 
+- [ ] Document all valid signal statuses (new, processing, approved, rejected, blocked, failed, expired) in Signal model or database.py — currently 'processing' is a string literal only visible in handlers.py; future maintainers querying the DB won't know it's intentional
+
 - [ ] Make signal expiry TTL configurable via settings UI/DB (currently hardcoded `SIGNAL_EXPIRY_HOURS = 1` in orchestrator.py — tune based on observed signal timing before making configurable)
 - [ ] Filter expired/rejected signals from default signals list view (low priority until signal volume grows enough to cause list noise)
 
