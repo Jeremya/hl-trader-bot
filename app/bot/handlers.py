@@ -160,15 +160,22 @@ async def _process_approval(action: str, signal_id: int, reply_fn) -> None:
     Shared approve/reject logic for text commands and inline keyboard buttons.
     reply_fn: async callable accepting a str message.
     """
+    # Atomically claim the signal: only one concurrent caller wins this UPDATE.
+    # Using WHERE status='new' as the guard eliminates the TOCTOU window between
+    # the old SELECT-then-check pattern.
     with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE signals SET status = 'processing' WHERE id = ? AND status = 'new'",
+            (signal_id,),
+        )
+        claimed = cur.rowcount == 1
         signal_row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
 
     if not signal_row:
         await reply_fn(f"Signal {signal_id} not found")
         return
 
-    # Double-approve guard
-    if signal_row["status"] not in ("new",):
+    if not claimed:
         await reply_fn(f"Signal {signal_id} already processed (status: {signal_row['status']})")
         return
 
@@ -186,80 +193,89 @@ async def _process_approval(action: str, signal_id: int, reply_fn) -> None:
         status=signal_row["status"],
     )
 
-    if action == "reject":
-        with get_db() as conn:
-            conn.execute("UPDATE signals SET status = 'rejected' WHERE id = ?", (signal_id,))
-            conn.execute(
-                "UPDATE trade_previews SET approval_status = 'rejected' "
-                "WHERE signal_id = ? AND approval_status = 'pending'",
-                (signal_id,),
+    try:
+        if action == "reject":
+            with get_db() as conn:
+                conn.execute("UPDATE signals SET status = 'rejected' WHERE id = ?", (signal_id,))
+                conn.execute(
+                    "UPDATE trade_previews SET approval_status = 'rejected' "
+                    "WHERE signal_id = ? AND approval_status = 'pending'",
+                    (signal_id,),
+                )
+            log_event("signal_rejected", f"Signal rejected: id={signal_id}")
+            await reply_fn(f"Rejected signal {signal_id}")
+            return
+
+        from app.integrations.hyperliquid.client import get_mid_price, live_execution_ready
+        price = await get_mid_price(signal.symbol)
+
+        preview = build_preview(signal, price=price)
+        preview_id = save_preview(preview)
+
+        if not preview.risk_check_passed:
+            with get_db() as conn:
+                conn.execute("UPDATE signals SET status = 'blocked' WHERE id = ?", (signal_id,))
+                conn.execute(
+                    "UPDATE trade_previews SET approval_status = 'rejected' WHERE id = ?",
+                    (preview_id,),
+                )
+            log_event(
+                "signal_blocked",
+                f"Approved signal blocked by risk checks: id={signal_id}",
+                {"preview_id": preview_id, "risk_notes": preview.risk_notes},
             )
-        log_event("signal_rejected", f"Signal rejected: id={signal_id}")
-        await reply_fn(f"Rejected signal {signal_id}")
-        return
+            await reply_fn(
+                f"Signal {signal_id} blocked by risk checks.\n{preview.risk_notes or 'No details'}"
+            )
+            return
 
-    from app.integrations.hyperliquid.client import get_mid_price, live_execution_ready
-    price = await get_mid_price(signal.symbol)
-
-    preview = build_preview(signal, price=price)
-    preview_id = save_preview(preview)
-
-    if not preview.risk_check_passed:
         with get_db() as conn:
-            conn.execute("UPDATE signals SET status = 'blocked' WHERE id = ?", (signal_id,))
+            conn.execute("UPDATE signals SET status = 'approved' WHERE id = ?", (signal_id,))
             conn.execute(
-                "UPDATE trade_previews SET approval_status = 'rejected' WHERE id = ?",
+                "UPDATE trade_previews SET approval_status = 'approved' WHERE id = ?",
                 (preview_id,),
             )
-        log_event(
-            "signal_blocked",
-            f"Approved signal blocked by risk checks: id={signal_id}",
-            {"preview_id": preview_id, "risk_notes": preview.risk_notes},
-        )
-        await reply_fn(
-            f"Signal {signal_id} blocked by risk checks.\n{preview.risk_notes or 'No details'}"
-        )
-        return
 
-    with get_db() as conn:
-        conn.execute("UPDATE signals SET status = 'approved' WHERE id = ?", (signal_id,))
-        conn.execute(
-            "UPDATE trade_previews SET approval_status = 'approved' WHERE id = ?",
-            (preview_id,),
-        )
-
-    if settings.trading_mode == "dry_run":
-        order = execute_dry_run(preview_id)
-        with get_db() as conn:
-            conn.execute("UPDATE signals SET status = 'executed' WHERE id = ?", (signal_id,))
-        await reply_fn(
-            f"✅ Approved signal {signal_id}\n"
-            f"Dry-run order: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
-        )
-        return
-
-    # Live mode guard
-    if not live_execution_ready():
-        with get_db() as conn:
-            conn.execute("UPDATE signals SET status = 'blocked' WHERE id = ?", (signal_id,))
-            conn.execute(
-                "UPDATE trade_previews SET approval_status = 'rejected' WHERE id = ?",
-                (preview_id,),
+        if settings.trading_mode == "dry_run":
+            order = execute_dry_run(preview_id)
+            with get_db() as conn:
+                conn.execute("UPDATE signals SET status = 'executed' WHERE id = ?", (signal_id,))
+            await reply_fn(
+                f"✅ Approved signal {signal_id}\n"
+                f"Dry-run order: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
             )
-        await reply_fn("⛔ Live execution not yet implemented. Switch to dry_run mode.")
-        return
+            return
 
-    order = await execute_live(preview_id)
-    if order.status == "filled":
-        with get_db() as conn:
-            conn.execute("UPDATE signals SET status = 'executed' WHERE id = ?", (signal_id,))
-        await reply_fn(
-            f"✅ Live order: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
-        )
-    else:
+        # Live mode guard
+        if not live_execution_ready():
+            with get_db() as conn:
+                conn.execute("UPDATE signals SET status = 'blocked' WHERE id = ?", (signal_id,))
+                conn.execute(
+                    "UPDATE trade_previews SET approval_status = 'rejected' WHERE id = ?",
+                    (preview_id,),
+                )
+            await reply_fn("⛔ Live execution not yet implemented. Switch to dry_run mode.")
+            return
+
+        order = await execute_live(preview_id)
+        if order.status == "filled":
+            with get_db() as conn:
+                conn.execute("UPDATE signals SET status = 'executed' WHERE id = ?", (signal_id,))
+            await reply_fn(
+                f"✅ Live order: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
+            )
+        else:
+            with get_db() as conn:
+                conn.execute("UPDATE signals SET status = 'failed' WHERE id = ?", (signal_id,))
+            await reply_fn(f"⚠️ Execution failed.\n{order.error_message or 'Unknown error'}")
+
+    except Exception as exc:
+        # Unexpected failure after claiming the signal — mark failed so it doesn't
+        # stay stuck in 'processing' and block future approval attempts.
+        logger.error(f"Unexpected error processing signal {signal_id}: {exc}")
         with get_db() as conn:
             conn.execute("UPDATE signals SET status = 'failed' WHERE id = ?", (signal_id,))
-        await reply_fn(f"⚠️ Execution failed.\n{order.error_message or 'Unknown error'}")
+        await reply_fn(f"⚠️ Unexpected error processing signal {signal_id}.")
 
 
 async def cmd_signal_approval(update, context) -> None:
