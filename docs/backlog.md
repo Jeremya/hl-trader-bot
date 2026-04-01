@@ -36,8 +36,14 @@ Priority order within each phase. Add new items to the appropriate phase.
 - [ ] Cooldown trigger on stop-loss hit
 - [ ] Order cancel endpoint + Telegram command
 
+## Signal Expiry – Deferred
+
+- [ ] Make signal expiry TTL configurable via settings UI/DB (currently hardcoded `SIGNAL_EXPIRY_HOURS = 1` in orchestrator.py — tune based on observed signal timing before making configurable)
+- [ ] Filter expired/rejected signals from default signals list view (low priority until signal volume grows enough to cause list noise)
+
 ## Phase 5 – Polish + Hardening
 
+- [ ] Tighten degraded-data signal policy: when taker data is unavailable, require stronger 4h OI + funding alignment and raise the degraded trend confidence threshold to reduce false positives
 - [ ] Structured JSON logging option
 - [ ] Log rotation
 - [ ] Error alerting to Telegram (on exception in background loops)
