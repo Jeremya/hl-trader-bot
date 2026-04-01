@@ -21,7 +21,8 @@ def temp_db(tmp_path, monkeypatch):
     yield
 
 
-def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
+def _seed_features(conn, symbol: str, regime: str, n: int = 3,
+                   base_time: datetime | None = None) -> None:
     """Insert n market_features rows for symbol with the given regime.
 
     Rows are staggered 1 second apart ending at now(), so the n most-recent
@@ -30,8 +31,12 @@ def _seed_features(conn, symbol: str, regime: str, n: int = 3) -> None:
 
     MUST be called inside `with get_db() as conn:` so the rows commit before
     _regime_persists() opens its own connection and queries them.
+
+    Args:
+        base_time: Optional anchor for the newest row's timestamp. Defaults to
+                   datetime.now(timezone.utc) when not provided.
     """
-    now = datetime.now(timezone.utc)
+    now = base_time if base_time is not None else datetime.now(timezone.utc)
     for i in range(n):
         ts = (now - timedelta(seconds=n - 1 - i)).strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(

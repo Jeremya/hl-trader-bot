@@ -94,7 +94,7 @@ def test_signal_outcome_model():
     assert outcome.pct_move == 0.05
 
 
-def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
+def test_save_signal_persists_price_at_signal():
     """save_signal(signal, price=105.0) stores price_at_signal in the DB."""
     from app.db.database import get_db
     from app.strategy.engine import run_strategy, save_signal
@@ -127,7 +127,7 @@ def test_save_signal_persists_price_at_signal(tmp_path, monkeypatch):
     assert row["price_at_signal"] == 105.0
 
 
-def test_save_signal_price_defaults_to_none(tmp_path, monkeypatch):
+def test_save_signal_price_defaults_to_none():
     """save_signal(signal) without price stores NULL price_at_signal."""
     from app.db.database import get_db
     from app.strategy.engine import run_strategy, save_signal

@@ -101,19 +101,18 @@ def test_cooldown_is_per_symbol():
 
 
 def test_cooldown_allows_opposite_direction_same_symbol():
-    import time
     reset_cooldown()
+    from datetime import datetime, timedelta, timezone
     from app.db.database import get_db
 
+    # Anchor bull rows 10 seconds in the past so bear rows (seeded at now())
+    # are always strictly newer — no wall-clock sleep required.
+    bull_base = datetime.now(timezone.utc) - timedelta(seconds=10)
     with get_db() as conn:
-        _seed_features(conn, "BTC", "trending_bull")
+        _seed_features(conn, "BTC", "trending_bull", base_time=bull_base)
     long_signal = eng.run_strategy(bull_features("BTC"))
     assert long_signal is not None
 
-    # Sleep 3s so ALL bear rows have strictly newer timestamps than ALL bull rows.
-    # _seed_features staggers rows 1 second apart; 3s gap guarantees no overlap.
-    time.sleep(3)
-    # Re-seed BTC with trending_bear rows (uses datetime.now() so these are newer)
     with get_db() as conn:
         _seed_features(conn, "BTC", "trending_bear")
     short_signal = eng.run_strategy(bear_features("BTC"))
