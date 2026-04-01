@@ -7,7 +7,8 @@ positions_loop:   Hyperliquid position snapshot refresh
 # market_data_loop():
 #
 #   ┌─ every 60s ─────────────────────────────────────────────────────────────┐
-#   │  if kill_switch or paused or not configured: skip                      │
+#   │  _expire_stale_signals()  [always, outside kill switch guard]           │
+#   │  if kill_switch or paused or not configured: skip rest                 │
 #   │  if >24h since last prune: _prune_old_features()                       │
 #   │  for symbol in allowed_symbols:                                         │
 #   │    get_market_snapshot() → build_features() → classify_regime()         │
@@ -30,6 +31,8 @@ _running = False
 _health_cache: dict = {"coinglass_ok": None, "hyperliquid_ok": None}
 _last_prune_at: float = 0.0
 _last_alert: dict = {}
+
+SIGNAL_EXPIRY_HOURS = 1  # 'new' signals older than this are auto-expired
 
 
 async def _alert_if_new(exc: Exception) -> None:
@@ -119,6 +122,29 @@ def _prune_old_features() -> None:
         logger.error(f"Failed to prune market_features: {exc}")
 
 
+def _expire_stale_signals() -> None:
+    """Mark 'new' signals older than SIGNAL_EXPIRY_HOURS as 'expired'.
+
+    Called unconditionally on each market_data_loop() tick — outside the
+    kill switch / paused guard so signals expire even when trading is paused.
+    Those states are exactly when stale signals accumulate most.
+    """
+    try:
+        with get_db() as conn:
+            cur = conn.execute(
+                "UPDATE signals SET status = 'expired'"
+                " WHERE status = 'new'"
+                " AND created_at < datetime('now', ?)",
+                (f"-{SIGNAL_EXPIRY_HOURS} hours",),
+            )
+        if cur.rowcount:
+            logger.info(f"Expired {cur.rowcount} stale signal(s)")
+        else:
+            logger.debug("_expire_stale_signals: no stale signals")
+    except Exception as exc:
+        logger.error(f"Failed to expire stale signals: {exc}")
+
+
 async def market_data_loop() -> None:
     from app.bot.handlers import send_signal_alert
     from app.integrations.coinglass.client import get_market_snapshot
@@ -129,6 +155,7 @@ async def market_data_loop() -> None:
     logger.info("Market data loop started")
     while _running:
         try:
+            _expire_stale_signals()
             if not is_kill_switch_active() and not is_bot_paused() and settings.coinglass_configured:
                 global _last_prune_at
                 now_ts = time.time()
