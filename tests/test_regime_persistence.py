@@ -183,8 +183,14 @@ def test_trending_bear_signal_blocked_when_not_persisted():
     assert eng.run_strategy(bear) is None
 
 
-def test_non_actionable_regime_returns_none_without_features():
-    """range_bound regime: gate is never reached, returns None without seeding."""
+def test_flat_features_return_none_regardless_of_gate():
+    """Flat features (range_bound regime) produce no signal.
+
+    This tests scoring behavior, not gate bypass — the gate is not reached for
+    non-actionable regimes. range_bound is not in ACTIONABLE_REGIMES, so the
+    persistence check is skipped entirely. The None result here comes from the
+    scoring modules finding nothing to score, not from the gate blocking.
+    """
     from app.strategy import engine as eng
 
     eng._last_signal_time.clear()
@@ -195,6 +201,4 @@ def test_non_actionable_regime_returns_none_without_features():
         oi_change_1h_pct=0.2,
         taker_buy_ratio_1h=0.51,
     )
-    # 0 rows in market_features — if gate ran, it would block. But range_bound
-    # never reaches the gate; scoring modules return None first.
     assert eng.run_strategy(flat) is None
