@@ -56,19 +56,33 @@ async def send_message(text: str) -> None:
 
 
 async def send_signal_alert(signal) -> None:
-    """Format and send a signal alert with strategy context."""
-    icon = "🟢" if signal.direction == "long" else "🔴"
-    mode_tag = "DRY RUN" if settings.trading_mode == "dry_run" else "⚡ LIVE"
-    strategy_tag = getattr(signal, "strategy_type", "unknown").upper()
-    regime_tag   = getattr(signal, "regime", "unknown")
-    text = (
-        f"{icon} <b>{signal.symbol} {signal.direction.upper()}</b>  [{strategy_tag} / {regime_tag}]\n"
-        f"Confidence: {signal.confidence:.0f}\n"
-        f"Reason: {signal.reasoning}\n"
-        f"Mode: {mode_tag}\n"
-        f"\nApprove? /approve_{signal.id}  Reject? /reject_{signal.id}"
-    )
-    await send_message(text)
+    """Format and send a signal alert with inline approval buttons."""
+    if not settings.telegram_configured or _telegram_app is None:
+        return
+    try:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        icon = "🟢" if signal.direction == "long" else "🔴"
+        mode_tag = "DRY RUN" if settings.trading_mode == "dry_run" else "⚡ LIVE"
+        strategy_tag = getattr(signal, "strategy_type", "unknown").upper()
+        regime_tag = getattr(signal, "regime", "unknown")
+        text = (
+            f"{icon} <b>{signal.symbol} {signal.direction.upper()}</b>  [{strategy_tag} / {regime_tag}]\n"
+            f"Confidence: {signal.confidence:.0f}\n"
+            f"Reason: {signal.reasoning}\n"
+            f"Mode: {mode_tag}"
+        )
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Approve", callback_data=f"approve_{signal.id}"),
+            InlineKeyboardButton("❌ Reject", callback_data=f"reject_{signal.id}"),
+        ]])
+        await _telegram_app.bot.send_message(
+            chat_id=settings.telegram_chat_id,
+            text=text,
+            parse_mode="HTML",
+            reply_markup=keyboard,
+        )
+    except Exception as exc:
+        logger.error(f"Telegram signal alert failed: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -141,21 +155,21 @@ async def cmd_kill(update, context) -> None:
     await update.message.reply_text("⛔ <b>KILL SWITCH ACTIVATED</b>\nAll trading halted.", parse_mode="HTML")
 
 
-async def cmd_signal_approval(update, context) -> None:
-    text = (update.message.text or "").strip()
-    match = _APPROVAL_CMD_RE.match(text)
-    if not match:
-        await update.message.reply_text("Usage: /approve_<signal_id> or /reject_<signal_id>")
-        return
-
-    action, signal_id_raw = match.groups()
-    signal_id = int(signal_id_raw)
-
+async def _process_approval(action: str, signal_id: int, reply_fn) -> None:
+    """
+    Shared approve/reject logic for text commands and inline keyboard buttons.
+    reply_fn: async callable accepting a str message.
+    """
     with get_db() as conn:
         signal_row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
 
     if not signal_row:
-        await update.message.reply_text(f"Signal {signal_id} not found")
+        await reply_fn(f"Signal {signal_id} not found")
+        return
+
+    # Double-approve guard
+    if signal_row["status"] not in ("new",):
+        await reply_fn(f"Signal {signal_id} already processed (status: {signal_row['status']})")
         return
 
     signal = Signal(
@@ -176,18 +190,15 @@ async def cmd_signal_approval(update, context) -> None:
         with get_db() as conn:
             conn.execute("UPDATE signals SET status = 'rejected' WHERE id = ?", (signal_id,))
             conn.execute(
-                """
-                UPDATE trade_previews
-                SET approval_status = 'rejected'
-                WHERE signal_id = ? AND approval_status = 'pending'
-                """,
+                "UPDATE trade_previews SET approval_status = 'rejected' "
+                "WHERE signal_id = ? AND approval_status = 'pending'",
                 (signal_id,),
             )
-        log_event("signal_rejected", f"Signal rejected via Telegram: id={signal_id}")
-        await update.message.reply_text(f"Rejected signal {signal_id}")
+        log_event("signal_rejected", f"Signal rejected: id={signal_id}")
+        await reply_fn(f"Rejected signal {signal_id}")
         return
 
-    from app.integrations.hyperliquid.client import get_mid_price
+    from app.integrations.hyperliquid.client import get_mid_price, live_execution_ready
     price = await get_mid_price(signal.symbol)
 
     preview = build_preview(signal, price=price)
@@ -197,11 +208,7 @@ async def cmd_signal_approval(update, context) -> None:
         with get_db() as conn:
             conn.execute("UPDATE signals SET status = 'blocked' WHERE id = ?", (signal_id,))
             conn.execute(
-                """
-                UPDATE trade_previews
-                SET approval_status = 'rejected'
-                WHERE id = ?
-                """,
+                "UPDATE trade_previews SET approval_status = 'rejected' WHERE id = ?",
                 (preview_id,),
             )
         log_event(
@@ -209,7 +216,7 @@ async def cmd_signal_approval(update, context) -> None:
             f"Approved signal blocked by risk checks: id={signal_id}",
             {"preview_id": preview_id, "risk_notes": preview.risk_notes},
         )
-        await update.message.reply_text(
+        await reply_fn(
             f"Signal {signal_id} blocked by risk checks.\n{preview.risk_notes or 'No details'}"
         )
         return
@@ -217,11 +224,7 @@ async def cmd_signal_approval(update, context) -> None:
     with get_db() as conn:
         conn.execute("UPDATE signals SET status = 'approved' WHERE id = ?", (signal_id,))
         conn.execute(
-            """
-            UPDATE trade_previews
-            SET approval_status = 'approved'
-            WHERE id = ?
-            """,
+            "UPDATE trade_previews SET approval_status = 'approved' WHERE id = ?",
             (preview_id,),
         )
 
@@ -229,24 +232,86 @@ async def cmd_signal_approval(update, context) -> None:
         order = execute_dry_run(preview_id)
         with get_db() as conn:
             conn.execute("UPDATE signals SET status = 'executed' WHERE id = ?", (signal_id,))
-        await update.message.reply_text(
-            f"Approved signal {signal_id}\nDry-run order simulated: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
+        await reply_fn(
+            f"✅ Approved signal {signal_id}\n"
+            f"Dry-run order: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
         )
+        return
+
+    # Live mode guard
+    if not live_execution_ready():
+        with get_db() as conn:
+            conn.execute("UPDATE signals SET status = 'blocked' WHERE id = ?", (signal_id,))
+            conn.execute(
+                "UPDATE trade_previews SET approval_status = 'rejected' WHERE id = ?",
+                (preview_id,),
+            )
+        await reply_fn("⛔ Live execution not yet implemented. Switch to dry_run mode.")
         return
 
     order = await execute_live(preview_id)
     if order.status == "filled":
         with get_db() as conn:
             conn.execute("UPDATE signals SET status = 'executed' WHERE id = ?", (signal_id,))
-        await update.message.reply_text(
-            f"Approved signal {signal_id}\nLive order placed: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
+        await reply_fn(
+            f"✅ Live order: #{order.id} {order.side} {order.size:.4f} {order.symbol}"
         )
     else:
         with get_db() as conn:
             conn.execute("UPDATE signals SET status = 'failed' WHERE id = ?", (signal_id,))
-        await update.message.reply_text(
-            f"Approved signal {signal_id}, but execution failed.\n{order.error_message or 'Unknown error'}"
-        )
+        await reply_fn(f"⚠️ Execution failed.\n{order.error_message or 'Unknown error'}")
+
+
+async def cmd_signal_approval(update, context) -> None:
+    text = (update.message.text or "").strip()
+    match = _APPROVAL_CMD_RE.match(text)
+    if not match:
+        await update.message.reply_text("Usage: /approve_<signal_id> or /reject_<signal_id>")
+        return
+    action, signal_id_raw = match.groups()
+    try:
+        signal_id = int(signal_id_raw)
+    except ValueError:
+        await update.message.reply_text("Invalid signal ID")
+        return
+    await _process_approval(action, signal_id, update.message.reply_text)
+
+
+async def handle_button(update, context) -> None:
+    """Handle inline keyboard button presses for signal approve/reject."""
+    query = update.callback_query
+    await query.answer()
+    data = query.data or ""
+    parts = data.split("_", 1)
+    if len(parts) != 2 or parts[0] not in ("approve", "reject"):
+        await query.edit_message_text("Invalid action")
+        return
+    try:
+        signal_id = int(parts[1])
+    except ValueError:
+        await query.edit_message_text("Invalid signal ID")
+        return
+
+    async def reply(msg: str) -> None:
+        await query.edit_message_text(msg)
+
+    await _process_approval(parts[0], signal_id, reply)
+
+
+async def cmd_pnl(update, context) -> None:
+    from zoneinfo import ZoneInfo
+    from app.db.database import get_pnl_summary
+    _CHICAGO = ZoneInfo("America/Chicago")
+    pnl = get_pnl_summary(_CHICAGO)
+    sign_u = "+" if pnl["unrealized"] >= 0 else ""
+    sign_r = "+" if pnl["realized"] >= 0 else ""
+    await update.message.reply_text(
+        f"<b>PnL Summary</b>\n"
+        f"Unrealized: {sign_u}{pnl['unrealized']:.2f}\n"
+        f"Realized today: {sign_r}{pnl['realized']:.2f}\n"
+        f"Trades today: {pnl['trade_count']}",
+        parse_mode="HTML",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +338,9 @@ def setup_bot():
         app.add_handler(CommandHandler("resume", cmd_resume))
         app.add_handler(CommandHandler("kill", cmd_kill))
         app.add_handler(MessageHandler(filters.Regex(_APPROVAL_CMD_RE.pattern), cmd_signal_approval))
+        from telegram.ext import CallbackQueryHandler
+        app.add_handler(CommandHandler("pnl", cmd_pnl))
+        app.add_handler(CallbackQueryHandler(handle_button))
 
         _telegram_app = app
         logger.info("Telegram bot configured")
